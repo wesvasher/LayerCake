@@ -13,8 +13,12 @@ struct LayerCakeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Window("LayerCake", id: "main") {
-            ContentView()
+        // One window per .layercake file. File → New, Open, Save and Save As come with it.
+        DocumentGroup {
+            ContentView(document: $0)
+        } makeDocument: { _, _ in
+            // Opening a saved file starts from this too; its contents replace it once read.
+            DesignDocument.untitled()
         }
         .defaultSize(width: 1280, height: 800)
         .commands {

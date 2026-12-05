@@ -14,6 +14,20 @@ targets:
     type: application
     platform: macOS
     sources: [LayerCake]
+    info:
+      path: LayerCake/Info.plist
+      properties:
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: LayerCake Design
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.wesvasher.layercake]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.wesvasher.layercake
+            UTTypeDescription: LayerCake Design
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [layercake]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wesvasher.LayerCake

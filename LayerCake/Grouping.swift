@@ -3,8 +3,8 @@ import Foundation
 
 /// A named set of shapes and groups that select and move together, shown as a folder
 /// in the Layers panel. Groups can sit inside other groups.
-struct LayerGroup: Identifiable, Hashable {
-    let id = UUID()
+struct LayerGroup: Identifiable, Hashable, Codable {
+    var id = UUID()
     var name: String
     /// The group this one sits in, or nil at the top level of its artboard.
     var parentID: LayerGroup.ID? = nil

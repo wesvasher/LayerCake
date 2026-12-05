@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import LayerCake
 
@@ -948,5 +949,58 @@ struct GroupIntoGroupTests {
 
         undo.undo()
         #expect(document.artboards[0].tree.map(\.id) == [first, second])
+    }
+}
+
+@MainActor
+struct DesignFileTests {
+    @Test func aSavedDesignLoadsBackTheSame() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([ids[0]], undoManager: nil))
+        document.addPage(undoManager: nil)
+        document.addArtboard(undoManager: nil)
+
+        let data = try document.file.encoded()
+        let loaded = DesignDocument.untitled()
+        loaded.load(try DesignFile.decoded(from: data))
+
+        #expect(loaded.pages.map(\.id) == document.pages.map(\.id))
+        #expect(loaded.currentPage.id == document.currentPage.id)
+        let original = document.pages[0].artboards[0]
+        let restored = loaded.pages[0].artboards[0]
+        #expect(restored.layers.map(\.frame) == original.layers.map(\.frame))
+        #expect(restored.layers.map(\.groupID) == original.layers.map(\.groupID))
+        #expect(restored.group(withID: group)?.name == "Group 1")
+        #expect(loaded.selection == nil)
+        // Saving the loaded copy gives the same file.
+        #expect(try DesignFile.decoded(from: loaded.file.encoded()) == DesignFile.decoded(from: data))
+    }
+
+    @Test func colorsSurviveSaving() throws {
+        let document = DesignDocument()
+        let id = document.artboards[0].layers[0].id
+        document.updateLayer(id, actionName: "Fill", undoManager: nil) {
+            $0.fill = Color(red: 0.2, green: 0.4, blue: 0.6)
+        }
+        let loaded = DesignDocument.untitled()
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        let resolved = try #require(loaded.layer(withID: id)).fill.resolve(in: EnvironmentValues())
+        #expect(abs(resolved.red - 0.2) < 0.01)
+        #expect(abs(resolved.green - 0.4) < 0.01)
+        #expect(abs(resolved.blue - 0.6) < 0.01)
+    }
+
+    @Test func filesFromANewerVersionAreRefused() throws {
+        var file = DesignDocument().file
+        file.version = DesignFile.currentVersion + 1
+        #expect(throws: DesignFileError.self) { try DesignFile.decoded(from: file.encoded()) }
+    }
+
+    @Test func anUntitledDesignHasOneEmptyFrame() {
+        let document = DesignDocument.untitled()
+        #expect(document.pages.count == 1)
+        #expect(document.artboards.map(\.name) == ["Frame 1"])
+        #expect(document.artboards[0].layers.isEmpty)
     }
 }

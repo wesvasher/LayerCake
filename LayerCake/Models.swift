@@ -2,11 +2,11 @@ import SwiftUI
 
 /// A single shape on an artboard.
 struct Layer: Identifiable, Hashable {
-    enum Kind: String, CaseIterable {
+    enum Kind: String, CaseIterable, Codable {
         case rectangle, ellipse
     }
 
-    let id = UUID()
+    var id = UUID()
     var name: String
     var kind: Kind
     var frame: CGRect
@@ -17,7 +17,7 @@ struct Layer: Identifiable, Hashable {
 
 /// A fixed-size canvas that holds layers, like a Figma frame or Sketch artboard.
 struct Artboard: Identifiable, Hashable {
-    let id = UUID()
+    var id = UUID()
     var name: String
     /// The top-left corner's position on the canvas.
     var origin: CGPoint = .zero
@@ -48,8 +48,8 @@ struct Artboard: Identifiable, Hashable {
 }
 
 /// One infinite canvas holding any number of artboards.
-struct Page: Identifiable, Hashable {
-    let id = UUID()
+struct Page: Identifiable, Hashable, Codable {
+    var id = UUID()
     var name: String
     var artboards: [Artboard]
 }
@@ -135,6 +135,22 @@ final class DesignDocument {
         let page = Page(name: "Page 1", artboards: artboards)
         pages = [page]
         currentPageID = page.id
+    }
+
+    /// A new, untitled design: one page with one empty frame.
+    static func untitled() -> DesignDocument {
+        DesignDocument(artboards: [
+            Artboard(name: "Frame 1", origin: CGPoint(x: 60, y: 80), size: CGSize(width: 800, height: 600), layers: [])
+        ])
+    }
+
+    /// Replaces everything with a saved file's contents and clears the selection.
+    func load(_ file: DesignFile) {
+        guard !file.pages.isEmpty else { return }
+        pages = file.pages
+        currentPageID = file.pages.contains { $0.id == file.currentPageID } ? file.currentPageID : file.pages[0].id
+        selection = nil
+        lastCoalesceKey = nil
     }
 
     var selectedLayer: Layer? {

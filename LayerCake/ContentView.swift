@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var document = DesignDocument()
+    /// The design shown in this window, one per file.
+    let document: DesignDocument
     @State private var sidebarVisibility = NavigationSplitViewVisibility.all
     @State private var showInspector = true
     @Environment(\.undoManager) private var undoManager
@@ -758,6 +759,6 @@ struct InspectorView: View {
 }
 
 #Preview {
-    ContentView()
+    ContentView(document: DesignDocument())
         .frame(width: 1280, height: 800)
 }
