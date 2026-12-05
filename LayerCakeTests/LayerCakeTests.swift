@@ -716,3 +716,184 @@ struct DuplicateDragTests {
         #expect(!undo.canUndo)
     }
 }
+
+@MainActor
+struct GroupTests {
+    /// Background Card, Circle, and a third shape on top.
+    private func makeDocument() -> (DesignDocument, [Layer.ID]) {
+        var artboard = Artboard.sample
+        artboard.layers.append(Layer(name: "Star", kind: .rectangle,
+                                     frame: CGRect(x: 600, y: 40, width: 50, height: 50), fill: .yellow))
+        let document = DesignDocument(artboards: [artboard])
+        return (document, artboard.layers.map(\.id))
+    }
+
+    @Test func groupingSelectsTheNewGroupAndKeepsTheDrawingOrder() throws {
+        let (document, ids) = makeDocument()
+        let undo = UndoManager()
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: undo))
+        let artboard = document.artboards[0]
+
+        #expect(document.selectedGroupID == group)
+        #expect(artboard.groups.map(\.name) == ["Group 1"])
+        #expect(artboard.layers.map(\.id) == ids)
+        #expect(artboard.layers.map(\.groupID) == [group, group, nil])
+        #expect(artboard.tree.map(\.id) == [group, ids[2]])
+        #expect(artboard.bounds(of: group) == CGRect(x: 80, y: 80, width: 540, height: 380))
+    }
+
+    @Test func groupingMembersThatArentNeighboursGathersThemUnderTheTopOne() throws {
+        let (document, ids) = makeDocument()
+        let group = try #require(document.group([ids[0], ids[2]], undoManager: nil))
+        let artboard = document.artboards[0]
+
+        // The Circle stays below; the group takes the Star's place on top.
+        #expect(artboard.layers.map(\.id) == [ids[1], ids[0], ids[2]])
+        #expect(artboard.tree.map(\.id) == [ids[1], group])
+        #expect(artboard.tree[1].members.map(\.id) == [ids[0], ids[2]])
+    }
+
+    @Test func groupsNestAndUngroupInPlace() throws {
+        let (document, ids) = makeDocument()
+        let inner = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+        let outer = try #require(document.group([inner, ids[2]], undoManager: nil))
+        #expect(document.artboards[0].ancestors(of: ids[0]) == [inner, outer])
+        #expect(document.artboards[0].outermostItem(containing: ids[0]) == outer)
+
+        document.ungroup([outer], undoManager: nil)
+        #expect(document.selectedItemIDs == [inner, ids[2]])
+        #expect(document.artboards[0].groups.map(\.id) == [inner])
+        #expect(document.artboards[0].tree.map(\.id) == [inner, ids[2]])
+    }
+
+    @Test func groupingAndUngroupingUndo() throws {
+        let (document, ids) = makeDocument()
+        let undo = UndoManager()
+        document.selectedItemIDs = [ids[0], ids[1]]
+        let before = document.artboards[0]
+
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: undo))
+        undo.undo()
+        #expect(document.artboards[0] == before)
+        #expect(document.selectedItemIDs == [ids[0], ids[1]])
+
+        undo.redo()
+        #expect(document.selectedGroupID == group)
+        let grouped = document.artboards[0]
+        document.ungroup([group], undoManager: undo)
+        #expect(document.artboards[0].groups.isEmpty)
+        undo.undo()
+        #expect(document.artboards[0] == grouped)
+    }
+
+    @Test func duplicatingAGroupCopiesItsMembersAboveIt() throws {
+        let (document, ids) = makeDocument()
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+        let copies = document.duplicate([group], undoManager: nil)
+        let artboard = document.artboards[0]
+
+        let copy = try #require(copies.first)
+        #expect(copy != group)
+        #expect(artboard.groups.count == 2)
+        #expect(artboard.tree.map(\.id) == [group, copy, ids[2]])
+        #expect(artboard.bounds(of: copy) == artboard.bounds(of: group)?.offsetBy(dx: 10, dy: 10))
+        #expect(document.selectedItemIDs == [copy])
+    }
+
+    @Test func movingSeveralShapesIsOneUndoStep() {
+        let (document, ids) = makeDocument()
+        let undo = UndoManager()
+        let before = document.snapshot
+        let originals = document.artboards[0].layers.filter { $0.id != ids[2] }
+
+        document.moveLayersLive(originals, by: CGSize(width: 5, height: 7))
+        document.moveLayersLive(originals, by: CGSize(width: 20, height: 30))
+        document.commitMove(restoring: before, undoManager: undo)
+        #expect(document.layer(withID: ids[0])?.frame.origin == CGPoint(x: 100, y: 110))
+        #expect(document.layer(withID: ids[1])?.frame.origin == CGPoint(x: 440, y: 290))
+
+        undo.undo()
+        #expect(document.artboards[0].layers.map(\.frame) == originals.map(\.frame) + [document.artboards[0].layers[2].frame])
+    }
+
+    @Test func itemsOnDifferentFramesDontGroup() {
+        let (document, ids) = makeDocument()
+        document.addArtboard(undoManager: nil)
+        let other = Layer(name: "Elsewhere", kind: .ellipse, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        document.artboards[1].layers.append(other)
+        #expect(document.group([ids[0], other.id], undoManager: nil) == nil)
+        #expect(document.artboards[0].groups.isEmpty)
+    }
+}
+
+@MainActor
+struct ReorderTests {
+    /// Background Card, Circle and Star, bottom to top.
+    private func makeDocument() -> (DesignDocument, [Layer.ID]) {
+        var artboard = Artboard.sample
+        artboard.layers.append(Layer(name: "Star", kind: .rectangle,
+                                     frame: CGRect(x: 600, y: 40, width: 50, height: 50), fill: .yellow))
+        return (DesignDocument(artboards: [artboard]), artboard.layers.map(\.id))
+    }
+
+    @Test func movingAShapeToTheTopAndBackIsUndoable() {
+        let (document, ids) = makeDocument()
+        let undo = UndoManager()
+        document.moveItems([ids[0]], into: nil, at: 3, undoManager: undo)
+        #expect(document.artboards[0].layers.map(\.id) == [ids[1], ids[2], ids[0]])
+
+        document.moveItems([ids[0]], into: nil, at: 1, undoManager: undo)
+        #expect(document.artboards[0].layers.map(\.id) == [ids[1], ids[0], ids[2]])
+
+        undo.undo()
+        undo.undo()
+        #expect(document.artboards[0].layers.map(\.id) == ids)
+    }
+
+    @Test func droppingWhereItAlreadyIsChangesNothing() {
+        let (document, ids) = makeDocument()
+        let undo = UndoManager()
+        document.moveItems([ids[1]], into: nil, at: 2, undoManager: undo)
+        document.moveItems([ids[1]], into: nil, at: 1, undoManager: undo)
+        #expect(document.artboards[0].layers.map(\.id) == ids)
+        #expect(!undo.canUndo)
+    }
+
+    @Test func shapesMoveIntoAndOutOfGroups() throws {
+        let (document, ids) = makeDocument()
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+
+        // Star into the group, between Background Card and Circle.
+        document.moveItems([ids[2]], into: group, at: 1, undoManager: nil)
+        var artboard = document.artboards[0]
+        #expect(artboard.layers.map(\.id) == [ids[0], ids[2], ids[1]])
+        #expect(artboard.layers.allSatisfy { $0.groupID == group })
+
+        // Circle out to the top level, below the group.
+        document.moveItems([ids[1]], into: nil, at: 0, undoManager: nil)
+        artboard = document.artboards[0]
+        #expect(artboard.tree.map(\.id) == [ids[1], group])
+        #expect(artboard.layer(ids[1])?.groupID == nil)
+    }
+
+    @Test func aGroupCantMoveIntoItself() throws {
+        let (document, ids) = makeDocument()
+        let inner = try #require(document.group([ids[0]], undoManager: nil))
+        let outer = try #require(document.group([inner, ids[1]], undoManager: nil))
+        let before = document.artboards[0]
+        document.moveItems([outer], into: inner, at: 0, undoManager: nil)
+        #expect(document.artboards[0] == before)
+    }
+
+    @Test func emptiedGroupsDisappear() throws {
+        let (document, ids) = makeDocument()
+        let group = try #require(document.group([ids[0]], undoManager: nil))
+        document.moveItems([ids[0]], into: nil, at: 3, undoManager: nil)
+        #expect(document.artboards[0].group(withID: group) == nil)
+        #expect(document.artboards[0].layers.map(\.id) == [ids[1], ids[2], ids[0]])
+    }
+}
+
+private extension Artboard {
+    func layer(_ id: Layer.ID) -> Layer? { layers.first { $0.id == id } }
+}

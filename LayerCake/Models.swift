@@ -11,6 +11,8 @@ struct Layer: Identifiable, Hashable {
     var kind: Kind
     var frame: CGRect
     var fill: Color
+    /// The group this shape sits in, or nil when it isn't grouped.
+    var groupID: LayerGroup.ID? = nil
 }
 
 /// A fixed-size canvas that holds layers, like a Figma frame or Sketch artboard.
@@ -21,7 +23,10 @@ struct Artboard: Identifiable, Hashable {
     var origin: CGPoint = .zero
     var size: CGSize
     var background: Color = .white
+    /// Its shapes, drawn in order, so later ones are on top. A group's members are always
+    /// next to each other; see `LayerNode`.
     var layers: [Layer]
+    var groups: [LayerGroup] = []
 
     /// The artboard's rectangle on the canvas.
     var canvasFrame: CGRect { CGRect(origin: origin, size: size) }
@@ -49,9 +54,10 @@ struct Page: Identifiable, Hashable {
     var artboards: [Artboard]
 }
 
-/// What's selected: one layer or one whole artboard.
+/// What's selected: shapes and groups on one artboard, or one whole artboard.
 enum Selection: Hashable {
-    case layer(Layer.ID)
+    /// The IDs of selected shapes and groups. Never empty.
+    case items(Set<UUID>)
     case artboard(Artboard.ID)
 }
 
@@ -76,11 +82,29 @@ final class DesignDocument {
         pages.firstIndex { $0.id == currentPageID } ?? 0
     }
 
-    /// The selected layer's ID, or nil when nothing or an artboard is selected.
-    /// Setting it selects that layer.
+    /// The selected shapes and groups; empty when nothing or an artboard is selected.
+    /// Setting it selects those items, or nothing for an empty set.
+    var selectedItemIDs: Set<UUID> {
+        get { if case .items(let ids) = selection { ids } else { [] } }
+        set { selection = newValue.isEmpty ? nil : .items(newValue) }
+    }
+
+    /// The selected shape's ID when exactly one shape and nothing else is selected.
+    /// Setting it selects that shape alone.
     var selectedLayerID: Layer.ID? {
-        get { if case .layer(let id) = selection { id } else { nil } }
-        set { selection = newValue.map(Selection.layer) }
+        get {
+            guard case .items(let ids) = selection, ids.count == 1, let id = ids.first,
+                  locate(layer: id) != nil else { return nil }
+            return id
+        }
+        set { selection = newValue.map { .items([$0]) } }
+    }
+
+    /// The selected group's ID when exactly one group and nothing else is selected.
+    var selectedGroupID: LayerGroup.ID? {
+        guard case .items(let ids) = selection, ids.count == 1, let id = ids.first,
+              group(withID: id) != nil else { return nil }
+        return id
     }
 
     /// The selected artboard's ID, or nil when nothing or a layer is selected.
@@ -95,7 +119,8 @@ final class DesignDocument {
     var focusedArtboardID: Artboard.ID? {
         switch selection {
         case .artboard(let id): return id
-        case .layer(let id): return locate(layer: id).map { pages[$0.page].artboards[$0.artboard].id }
+        case .items(let ids):
+            return ids.lazy.compactMap { self.locate(item: $0) }.first.map { pages[$0.page].artboards[$0.artboard].id }
         case nil: return artboards.first?.id
         }
     }
@@ -126,6 +151,15 @@ final class DesignDocument {
 
     func layer(withID id: Layer.ID) -> Layer? {
         locate(layer: id).map { pages[$0.page].artboards[$0.artboard].layers[$0.layer] }
+    }
+
+    func group(withID id: LayerGroup.ID) -> LayerGroup? {
+        for page in pages {
+            for artboard in page.artboards {
+                if let group = artboard.group(withID: id) { return group }
+            }
+        }
+        return nil
     }
 
     // MARK: - Pages and artboards
@@ -196,39 +230,119 @@ final class DesignDocument {
     /// above the original in the stacking order, and selects the copy.
     @discardableResult
     func duplicateLayer(_ id: Layer.ID, undoManager: UndoManager?) -> Layer.ID? {
-        guard let (p, a, l) = locate(layer: id) else { return nil }
-        let original = pages[p].artboards[a].layers[l]
-        let copy = Layer(
-            name: original.name,
-            kind: original.kind,
-            frame: original.frame.offsetBy(dx: Self.duplicateOffset.width, dy: Self.duplicateOffset.height),
-            fill: original.fill
-        )
+        duplicate([id], undoManager: undoManager).first
+    }
+
+    /// Copies shapes and groups, each directly above its original and offset by
+    /// `duplicateOffset`, and selects the copies. Returns the copies' IDs.
+    @discardableResult
+    func duplicate(_ items: Set<UUID>, undoManager: UndoManager?) -> [UUID] {
+        guard let (p, a) = locate(items: items) else { return [] }
+        var artboard = pages[p].artboards[a]
+        let copies = artboard.duplicate(items, offset: Self.duplicateOffset)
+        guard !copies.isEmpty else { return [] }
         changeStructure(actionName: "Duplicate", undoManager: undoManager) {
-            // Later layers draw on top, so the next index is directly above the original.
-            pages[p].artboards[a].layers.insert(copy, at: l + 1)
-            selectedLayerID = copy.id
+            pages[p].artboards[a] = artboard
+            selectedItemIDs = Set(copies)
         }
-        return copy.id
+        return copies
     }
 
     /// Starts an ⌥-drag: puts an exact copy of a layer directly above it and selects
     /// the copy, without recording undo, so the drag can move the copy. Finish with
     /// `commitDuplicateDrag(restoring:undoManager:)`, which makes the whole thing one undo step.
     func beginDuplicateDrag(_ id: Layer.ID) -> (copy: Layer, before: StructureSnapshot)? {
-        guard let (p, a, l) = locate(layer: id) else { return nil }
-        let before = snapshot
-        let original = pages[p].artboards[a].layers[l]
-        let copy = Layer(name: original.name, kind: original.kind, frame: original.frame, fill: original.fill)
-        pages[p].artboards[a].layers.insert(copy, at: l + 1)
-        selectedLayerID = copy.id
+        guard let (copies, before) = beginDuplicateDrag(items: [id]),
+              let copy = copies.first.flatMap(layer(withID:)) else { return nil }
         return (copy, before)
+    }
+
+    /// `beginDuplicateDrag(_:)` for any number of shapes and groups.
+    func beginDuplicateDrag(items: Set<UUID>) -> (copies: [UUID], before: StructureSnapshot)? {
+        guard let (p, a) = locate(items: items) else { return nil }
+        let before = snapshot
+        let copies = pages[p].artboards[a].duplicate(items, offset: .zero)
+        guard !copies.isEmpty else { return nil }
+        selectedItemIDs = Set(copies)
+        return (copies, before)
     }
 
     /// Records one undo step that removes the copy an ⌥-drag made, wherever it was dragged.
     func commitDuplicateDrag(restoring before: StructureSnapshot, undoManager: UndoManager?) {
         lastCoalesceKey = nil
         registerUndo(restoringStructure: before, actionName: "Duplicate", undoManager: undoManager)
+    }
+
+    /// Puts shapes and groups on one artboard into a new group and selects it.
+    /// Returns the group's ID, or nil when the items aren't all on one artboard.
+    @discardableResult
+    func group(_ items: Set<UUID>, undoManager: UndoManager?) -> LayerGroup.ID? {
+        guard let (p, a) = locate(items: items) else { return nil }
+        var artboard = pages[p].artboards[a]
+        let name = Self.nextName("Group", existing: artboard.groups.map(\.name))
+        guard let id = artboard.group(items, name: name) else { return nil }
+        changeStructure(actionName: "Group", undoManager: undoManager) {
+            pages[p].artboards[a] = artboard
+            selectedItemIDs = [id]
+        }
+        return id
+    }
+
+    /// Breaks up every group among the items, selecting what was in them
+    /// along with any other items. Does nothing when no group is among them.
+    func ungroup(_ items: Set<UUID>, undoManager: UndoManager?) {
+        guard let (p, a) = locate(items: items) else { return }
+        var artboard = pages[p].artboards[a]
+        var newSelection = items
+        for id in items where artboard.group(withID: id) != nil {
+            newSelection.remove(id)
+            newSelection.formUnion(artboard.ungroup(id))
+        }
+        guard newSelection != items else { return }
+        changeStructure(actionName: "Ungroup", undoManager: undoManager) {
+            pages[p].artboards[a] = artboard
+            selectedItemIDs = newSelection
+        }
+    }
+
+    /// Moves shapes and groups to a new place in the stacking order, into group `parent`
+    /// (or the top level) at `index` among its children, counted bottom to top.
+    /// The selection stays as it is.
+    func moveItems(_ items: Set<UUID>, into parent: LayerGroup.ID?, at index: Int, undoManager: UndoManager?) {
+        guard let (p, a) = locate(items: items) else { return }
+        var artboard = pages[p].artboards[a]
+        guard artboard.move(items, into: parent, at: index) else { return }
+        changeStructure(actionName: "Reorder Layers", undoManager: undoManager) {
+            pages[p].artboards[a] = artboard
+        }
+    }
+
+    func renameGroup(_ id: LayerGroup.ID, to name: String, undoManager: UndoManager?) {
+        guard let (p, a) = locate(item: id),
+              let g = pages[p].artboards[a].groups.firstIndex(where: { $0.id == id }),
+              pages[p].artboards[a].groups[g].name != name else { return }
+        changeStructure(actionName: "Rename Group", undoManager: undoManager) {
+            pages[p].artboards[a].groups[g].name = name
+        }
+    }
+
+    /// Moves shapes by `delta` from where they were in `originals`, without recording undo,
+    /// for live feedback while a selection is dragged. Follow with `commitMove(restoring:undoManager:)`.
+    func moveLayersLive(_ originals: [Layer], by delta: CGSize) {
+        for original in originals {
+            guard let (p, a, l) = locate(layer: original.id) else { continue }
+            pages[p].artboards[a].layers[l].frame.origin = CGPoint(
+                x: original.frame.minX + delta.width,
+                y: original.frame.minY + delta.height
+            )
+        }
+    }
+
+    /// Records one undo step that puts everything back as it was in `before`, if anything moved.
+    func commitMove(restoring before: StructureSnapshot, undoManager: UndoManager?) {
+        guard pages != before.pages else { return }
+        lastCoalesceKey = nil
+        registerUndo(restoringStructure: before, actionName: "Move", undoManager: undoManager)
     }
 
     /// "Page 3" when "Page 1" and "Page 2" exist: one more than the highest number in use.
@@ -330,6 +444,7 @@ final class DesignDocument {
         var new = old
         change(&new)
         new.layers = old.layers
+        new.groups = old.groups
         guard new != old else { return }
         pages[p].artboards[a] = new
 
@@ -345,6 +460,7 @@ final class DesignDocument {
         var new = pages[p].artboards[a]
         change(&new)
         new.layers = pages[p].artboards[a].layers
+        new.groups = pages[p].artboards[a].groups
         pages[p].artboards[a] = new
     }
 
@@ -353,6 +469,7 @@ final class DesignDocument {
     func commitLiveEdit(from original: Artboard, actionName: String, undoManager: UndoManager?) {
         guard var current = artboard(withID: original.id) else { return }
         current.layers = original.layers
+        current.groups = original.groups
         guard current != original else { return }
         lastCoalesceKey = nil
         registerUndo(restoring: original, actionName: actionName, undoManager: undoManager)
@@ -425,6 +542,7 @@ final class DesignDocument {
                 let current = document.pages[p].artboards[a]
                 var restored = artboard
                 restored.layers = current.layers
+                restored.groups = current.groups
                 document.pages[p].artboards[a] = restored
                 document.registerUndo(restoring: current, actionName: actionName, undoManager: undoManager)
             }
@@ -460,6 +578,21 @@ final class DesignDocument {
             if let a = page.artboards.firstIndex(where: { $0.id == id }) { return (p, a) }
         }
         return nil
+    }
+
+    /// Where a shape or group is, on any page.
+    private func locate(item id: UUID) -> (page: Int, artboard: Int)? {
+        for (p, page) in pages.enumerated() {
+            if let a = page.artboards.firstIndex(where: { $0.contains(item: id) }) { return (p, a) }
+        }
+        return nil
+    }
+
+    /// The artboard holding all of these items, or nil when there are none or they're spread out.
+    private func locate(items: Set<UUID>) -> (page: Int, artboard: Int)? {
+        guard let first = items.first, let (p, a) = locate(item: first),
+              items.allSatisfy({ pages[p].artboards[a].contains(item: $0) }) else { return nil }
+        return (p, a)
     }
 
     /// Where a layer is, on any page.

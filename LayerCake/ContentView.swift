@@ -18,13 +18,25 @@ struct ContentView: View {
                 }
         }
         // Edit → Duplicate (⌘D) acts on this window's selected shape, and is off without one.
-        .focusedSceneValue(\.duplicateSelection, document.selectedLayerID.map { id in
-            DuplicateAction(layerID: id) { document.duplicateLayer(id, undoManager: undoManager) }
-        })
+        // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
+        // selected shapes and groups, and are off without any.
+        .focusedSceneValue(\.selectionActions, selectionActions)
         // View → Hide/Show Sidebars (⌘.)
         .focusedSceneValue(\.toggleSidebars, ToggleSidebarsAction(anyShown: anySidebarShown) {
             withAnimation { toggleSidebars() }
         })
+    }
+
+    private var selectionActions: SelectionActions? {
+        let items = document.selectedItemIDs
+        guard !items.isEmpty else { return nil }
+        return SelectionActions(
+            items: items,
+            canUngroup: items.contains { document.group(withID: $0) != nil },
+            duplicate: { document.duplicate(items, undoManager: undoManager) },
+            group: { document.group(items, undoManager: undoManager) },
+            ungroup: { document.ungroup(items, undoManager: undoManager) }
+        )
     }
 
     private var anySidebarShown: Bool {
@@ -123,6 +135,9 @@ struct CanvasView: View {
         let isSelected = document.selectedArtboardID == artboard.id
         let highlight: FrameHighlight = isSelected ? .selected : (hoveredArtboardID == artboard.id ? .hovered : .none)
         return ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight)
+            // Dragging an empty part of the frame moves the frame. Shapes have their own
+            // drag, which wins over this one, so dragging a shape still moves just the shape.
+            .gesture(frameMoveGesture(for: artboard))
             .overlay(alignment: .topLeading) {
                 if isSelected { frameHandles(for: artboard) }
             }
@@ -167,10 +182,10 @@ struct CanvasView: View {
         .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
     }
 
-    /// Drags a frame around the canvas by its label, recording a single undo step on release.
+    /// Drags a frame around the canvas by its label or an empty part of it, recording a single undo step on release.
     /// Its shapes come along, since their positions are relative to the frame.
     private func frameMoveGesture(for artboard: Artboard) -> some Gesture {
-        // Global space: the label moves under the pointer, so its local space would shift mid-drag.
+        // Global space: the frame moves under the pointer, so its local space would shift mid-drag.
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
                 if frameMoveOrigin?.id != artboard.id {
@@ -241,15 +256,19 @@ struct ArtboardView: View {
     var highlight: FrameHighlight = .none
     @Environment(\.undoManager) private var undoManager
 
-    /// The layer as it was when the current drag began.
+    /// The layer as it was when the current resize began.
     @State private var dragOrigin: Layer?
-    /// The handle being dragged, or nil when the drag moves the whole layer.
+    /// The handle being dragged in the current resize.
     @State private var activeHandle: ResizeHandle?
-    /// The layer the current move started on. For an ⌥-drag this is the original,
-    /// while `dragOrigin` is the copy being moved.
+    /// The shape the current move started on.
     @State private var dragSourceID: Layer.ID?
-    /// How the document looked before an ⌥-drag made its copy, for its undo step.
-    @State private var duplicateBefore: DesignDocument.StructureSnapshot?
+    /// Every shape the current move is moving, as it was when the move began.
+    /// For an ⌥-drag these are the copies.
+    @State private var moveOrigins: [Layer] = []
+    /// How the document looked before the current move, for its undo step.
+    @State private var moveBefore: DesignDocument.StructureSnapshot?
+    /// Whether the current move is an ⌥-drag that made copies.
+    @State private var isDuplicating = false
     /// How far the pointer has moved in the current drag, in screen points.
     @State private var dragTranslation: CGSize = .zero
     /// Lines the dragged layer has snapped to (any drag without ⌘).
@@ -263,16 +282,19 @@ struct ArtboardView: View {
             ForEach(artboard.layers) { layer in
                 shape(for: layer)
                     .frame(width: layer.frame.width, height: layer.frame.height)
-                    .overlay {
-                        if layer.id == document.selectedLayerID {
-                            // Divide by zoom so the outline stays the same thickness on screen.
-                            Rectangle().stroke(Color.accentColor, lineWidth: 1.5 / zoom)
-                        }
-                    }
                     .contentShape(Rectangle())
                     .offset(x: layer.frame.minX, y: layer.frame.minY)
-                    .onTapGesture { document.selectedLayerID = layer.id }
+                    .onTapGesture { click(layer) }
                     .gesture(moveGesture(for: layer))
+            }
+            // An outline around each selected shape, and around everything in each selected group.
+            ForEach(selectionBounds, id: \.id) { item in
+                // Divide by zoom so the outline stays the same thickness on screen.
+                Rectangle()
+                    .stroke(Color.accentColor, lineWidth: 1.5 / zoom)
+                    .frame(width: item.bounds.width, height: item.bounds.height)
+                    .offset(x: item.bounds.minX, y: item.bounds.minY)
+                    .allowsHitTesting(false)
             }
             if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }) {
                 resizeHandles(for: selected)
@@ -297,8 +319,49 @@ struct ArtboardView: View {
         .onTapGesture { document.selection = nil }
         // Pressing or releasing ⌘, ⇧ or ⌥ mid-drag takes effect without waiting for the mouse to move.
         .onModifierKeysChanged(mask: [.command, .shift, .option]) { _, _ in
-            if dragOrigin != nil { applyDrag() }
+            if dragOrigin != nil || !moveOrigins.isEmpty { applyDrag() }
         }
+    }
+
+    /// The selected shapes and groups on this artboard, with the rectangle around each.
+    private var selectionBounds: [(id: UUID, bounds: CGRect)] {
+        document.selectedItemIDs.compactMap { id in artboard.bounds(of: id).map { (id, $0) } }
+    }
+
+    /// What a click or drag on `layer` picks: the shape or one of its groups that's
+    /// already selected, or else its outermost group, or the shape itself if it isn't grouped.
+    private func target(for layer: Layer) -> UUID {
+        let candidates = [layer.id] + artboard.ancestors(of: layer.id)
+        return candidates.first(where: document.selectedItemIDs.contains) ?? candidates.last!
+    }
+
+    /// Selects what was clicked. ⇧ adds it to the selection or takes it out;
+    /// ⌘ picks the shape itself, even inside a group.
+    private func click(_ layer: Layer) {
+        let flags = NSEvent.modifierFlags
+        let item = flags.contains(.command) ? layer.id : target(for: layer)
+        if flags.contains(.shift) {
+            // Only items on this artboard can be selected together.
+            var items = document.selectedItemIDs.filter(artboard.contains(item:))
+            if items.contains(item) { items.remove(item) } else { items.insert(item) }
+            document.selectedItemIDs = items
+        } else {
+            document.selectedItemIDs = [item]
+        }
+    }
+
+    /// Makes sure what a drag starting on `layer` should move is selected, and returns it.
+    /// Dragging something already selected moves the whole selection.
+    private func selectForDrag(_ layer: Layer) -> Set<UUID> {
+        let item = target(for: layer)
+        if !document.selectedItemIDs.contains(item) {
+            if NSEvent.modifierFlags.contains(.shift) {
+                document.selectedItemIDs = document.selectedItemIDs.filter(artboard.contains(item:)).union([item])
+            } else {
+                document.selectedItemIDs = [item]
+            }
+        }
+        return artboard.normalized(document.selectedItemIDs)
     }
 
     /// Drags a layer, updating it live and recording a single undo step on release.
@@ -310,13 +373,20 @@ struct ArtboardView: View {
             .onChanged { value in
                 if dragSourceID != layer.id {
                     dragSourceID = layer.id
+                    var before = document.snapshot
+                    var items = Array(selectForDrag(layer))
+                    isDuplicating = false
                     if NSEvent.modifierFlags.contains(.option),
-                       let (copy, before) = document.beginDuplicateDrag(layer.id) {
-                        dragOrigin = copy
-                        duplicateBefore = before
-                    } else {
-                        dragOrigin = layer
-                        document.selectedLayerID = layer.id
+                       let (copies, duplicateBefore) = document.beginDuplicateDrag(items: Set(items)) {
+                        items = copies
+                        before = duplicateBefore
+                        isDuplicating = true
+                    }
+                    moveBefore = before
+                    // Read the document, not `artboard`, which doesn't have the copies yet.
+                    let current = document.artboard(withID: artboard.id) ?? artboard
+                    moveOrigins = current.layers.filter { layer in
+                        items.contains { current.layers(in: $0).contains { $0.id == layer.id } }
                     }
                 }
                 dragTranslation = value.translation
@@ -358,50 +428,58 @@ struct ArtboardView: View {
     }
 
     private func endDrag() {
-        if let before = duplicateBefore {
-            // One undo step removes the copy, wherever it was dragged.
-            document.commitDuplicateDrag(restoring: before, undoManager: undoManager)
+        if let before = moveBefore {
+            if isDuplicating {
+                // One undo step removes the copies, wherever they were dragged.
+                document.commitDuplicateDrag(restoring: before, undoManager: undoManager)
+            } else {
+                document.commitMove(restoring: before, undoManager: undoManager)
+            }
         } else if let start = dragOrigin {
-            let action = activeHandle == nil ? "Move Layer" : "Resize Layer"
-            document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
+            document.commitLiveEdit(from: start, actionName: "Resize Layer", undoManager: undoManager)
         }
         dragOrigin = nil
         dragSourceID = nil
-        duplicateBefore = nil
+        moveOrigins = []
+        moveBefore = nil
+        isDuplicating = false
         activeHandle = nil
         guides = []
         distances = []
     }
 
-    /// Moves or resizes the dragged layer to follow the pointer, snapping and
-    /// measuring according to the modifier keys held right now.
+    /// Moves the dragged shapes, or resizes the dragged shape, to follow the pointer,
+    /// snapping and measuring according to the modifier keys held right now.
     private func applyDrag() {
-        guard let start = dragOrigin else { return }
-        if let activeHandle {
+        if let start = dragOrigin, let activeHandle {
             applyResize(start, handle: activeHandle)
             return
         }
+        guard let first = moveOrigins.first else { return }
         let flags = NSEvent.modifierFlags
         let snapping = !flags.contains(.command)
         let measuring = flags.contains(.shift)
 
-        var frame = start.frame
+        // Everything being moved snaps and measures as one rectangle.
+        let start = moveOrigins.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+        let moving = Set(moveOrigins.map(\.id))
+        var frame = start
         frame.origin = CGPoint(
-            x: (start.frame.minX + dragTranslation.width / zoom).rounded(),
-            y: (start.frame.minY + dragTranslation.height / zoom).rounded()
+            x: (start.minX + dragTranslation.width / zoom).rounded(),
+            y: (start.minY + dragTranslation.height / zoom).rounded()
         )
         if snapping {
             let snapped = Snapping.snap(
-                frame, moving: start.id, in: artboard, threshold: Snapping.screenThreshold / zoom
+                frame, moving: moving, in: artboard, threshold: Snapping.screenThreshold / zoom
             )
             frame = snapped.frame
             guides = snapped.guides
         } else {
             guides = []
         }
-        distances = measuring ? Snapping.distances(from: frame, moving: start.id, in: artboard) : []
+        distances = measuring ? Snapping.distances(from: frame, moving: moving, in: artboard) : []
 
-        document.updateLayerLive(start.id) { $0.frame.origin = frame.origin }
+        document.moveLayersLive(moveOrigins, by: CGSize(width: frame.minX - start.minX, height: frame.minY - start.minY))
     }
 
     private func applyResize(_ start: Layer, handle: ResizeHandle) {
@@ -540,6 +618,16 @@ struct InspectorView: View {
         Form {
             if let layer = document.selectedLayer {
                 layerSettings(layer)
+            } else if let group = document.selectedGroupID.flatMap(document.group(withID:)) {
+                Section("Group") {
+                    TextField("Name", text: Binding(
+                        get: { document.group(withID: group.id)?.name ?? group.name },
+                        set: { document.renameGroup(group.id, to: $0, undoManager: undoManager) }
+                    ))
+                }
+            } else if document.selectedItemIDs.count > 1 {
+                Text("\(document.selectedItemIDs.count) items selected")
+                    .foregroundStyle(.secondary)
             } else if let artboard = document.selectedArtboard {
                 artboardSettings(artboard)
             } else {

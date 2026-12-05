@@ -31,11 +31,11 @@ enum Snapping {
     /// and the edges and center lines of the other layers.
     ///
     /// - Parameters:
-    ///   - moving: The layer being dragged; it's never a target for itself.
+    ///   - moving: The layers being dragged; they're never targets for themselves.
     ///   - threshold: The snap distance in artboard points (the screen threshold divided by the zoom).
     static func snap(
         _ frame: CGRect,
-        moving: Layer.ID,
+        moving: Set<Layer.ID>,
         in artboard: Artboard,
         threshold: CGFloat
     ) -> (frame: CGRect, guides: [SnapGuide]) {
@@ -59,7 +59,7 @@ enum Snapping {
     static func snapResize(
         _ frame: CGRect,
         handle: ResizeHandle,
-        moving: Layer.ID,
+        moving: Set<Layer.ID>,
         in artboard: Artboard,
         threshold: CGFloat
     ) -> (frame: CGRect, guides: [SnapGuide]) {
@@ -94,8 +94,8 @@ enum Snapping {
 
     /// The lines a layer can snap to: the artboard's edges and center lines,
     /// and the edges and center lines of every other layer.
-    private static func targets(moving: Layer.ID, in artboard: Artboard) -> (x: [CGFloat], y: [CGFloat]) {
-        let others = artboard.layers.filter { $0.id != moving }
+    private static func targets(moving: Set<Layer.ID>, in artboard: Artboard) -> (x: [CGFloat], y: [CGFloat]) {
+        let others = artboard.layers.filter { !moving.contains($0.id) }
         let x: [CGFloat] = [0, artboard.size.width / 2, artboard.size.width]
             + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minX, layer.frame.midX, layer.frame.maxX] }
         let y: [CGFloat] = [0, artboard.size.height / 2, artboard.size.height]
@@ -122,8 +122,8 @@ enum Snapping {
     /// The gaps from `frame` to the nearest thing on each side: another layer
     /// directly beside it, or else the artboard's edge. Sides with no gap
     /// (touching, overlapping or outside the artboard) are left out.
-    static func distances(from frame: CGRect, moving: Layer.ID, in artboard: Artboard) -> [DistanceMeasurement] {
-        let others = artboard.layers.filter { $0.id != moving }.map(\.frame)
+    static func distances(from frame: CGRect, moving: Set<Layer.ID>, in artboard: Artboard) -> [DistanceMeasurement] {
+        let others = artboard.layers.filter { !moving.contains($0.id) }.map(\.frame)
         let besideVertically = others.filter { $0.minY < frame.maxY && $0.maxY > frame.minY }
         let besideHorizontally = others.filter { $0.minX < frame.maxX && $0.maxX > frame.minX }
 
@@ -138,5 +138,24 @@ enum Snapping {
             DistanceMeasurement(from: CGPoint(x: frame.midX, y: top), to: CGPoint(x: frame.midX, y: frame.minY)),
             DistanceMeasurement(from: CGPoint(x: frame.midX, y: frame.maxY), to: CGPoint(x: frame.midX, y: bottom)),
         ].filter { $0.to.x > $0.from.x || $0.to.y > $0.from.y }
+    }
+}
+
+extension Snapping {
+    /// `snap` for a single layer.
+    static func snap(_ frame: CGRect, moving: Layer.ID, in artboard: Artboard, threshold: CGFloat)
+        -> (frame: CGRect, guides: [SnapGuide]) {
+        snap(frame, moving: [moving], in: artboard, threshold: threshold)
+    }
+
+    /// `snapResize` for a single layer.
+    static func snapResize(_ frame: CGRect, handle: ResizeHandle, moving: Layer.ID, in artboard: Artboard, threshold: CGFloat)
+        -> (frame: CGRect, guides: [SnapGuide]) {
+        snapResize(frame, handle: handle, moving: [moving], in: artboard, threshold: threshold)
+    }
+
+    /// `distances` for a single layer.
+    static func distances(from frame: CGRect, moving: Layer.ID, in artboard: Artboard) -> [DistanceMeasurement] {
+        distances(from: frame, moving: [moving], in: artboard)
     }
 }
