@@ -1004,3 +1004,63 @@ struct DesignFileTests {
         #expect(document.artboards[0].layers.isEmpty)
     }
 }
+
+@MainActor
+struct HideAndLockTests {
+    @Test func hidingAGroupHidesWhatsInsideAndUndoes() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([ids[0]], undoManager: nil))
+        let undo = UndoManager()
+
+        document.setHidden(group, true, undoManager: undo)
+        #expect(document.artboards[0].isHidden(ids[0]))
+        #expect(!document.artboards[0].layerOrGroupHidden(ids[0]))
+        #expect(!document.artboards[0].isHidden(ids[1]))
+        undo.undo()
+        #expect(!document.artboards[0].isHidden(ids[0]))
+    }
+
+    @Test func lockingAShapeLocksOnlyThatShape() {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        document.setLocked(ids[1], true, undoManager: nil)
+        #expect(document.artboards[0].isLocked(ids[1]))
+        #expect(!document.artboards[0].isLocked(ids[0]))
+    }
+
+    @Test func hiddenShapesArentSnappedTo() {
+        var artboard = Artboard.sample
+        artboard.layers[1].isHidden = true
+        let moving = artboard.layers[0]
+        // 3 points from the hidden circle's left edge (420), far from anything else.
+        let frame = CGRect(x: 423 - moving.frame.width, y: 500, width: moving.frame.width, height: 50)
+        let snapped = Snapping.snap(frame, moving: moving.id, in: artboard, threshold: 8)
+        #expect(snapped.frame == frame)
+    }
+
+    @Test func hiddenAndLockedAreSaved() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([ids[0]], undoManager: nil))
+        document.setHidden(group, true, undoManager: nil)
+        document.setLocked(ids[1], true, undoManager: nil)
+        let loaded = DesignDocument.untitled()
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        #expect(loaded.artboards[0].layerOrGroupHidden(group))
+        #expect(loaded.artboards[0].layerOrGroupLocked(ids[1]))
+    }
+
+    @Test func layerRowsListOpenGroupsTopmostFirst() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([ids[0]], undoManager: nil))
+        let tree = document.artboards[0].tree
+        #expect(LayerRowItem.rows(for: tree, expanded: []).map(\.id) == [ids[1], group])
+        let open = LayerRowItem.rows(for: tree, expanded: [group])
+        #expect(open.map(\.id) == [ids[1], group, ids[0]])
+        #expect(open.map(\.depth) == [0, 0, 1])
+        #expect(open[0].index == 1)
+        #expect(open[2].parent == group)
+    }
+}

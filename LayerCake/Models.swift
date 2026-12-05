@@ -13,6 +13,10 @@ struct Layer: Identifiable, Hashable {
     var fill: Color
     /// The group this shape sits in, or nil when it isn't grouped.
     var groupID: LayerGroup.ID? = nil
+    /// Hidden shapes aren't drawn, and can't be clicked or snapped to.
+    var isHidden = false
+    /// Locked shapes are drawn but can't be clicked or dragged on the canvas.
+    var isLocked = false
 }
 
 /// A fixed-size canvas that holds layers, like a Figma frame or Sketch artboard.
@@ -349,6 +353,35 @@ final class DesignDocument {
         var artboard = pages[p].artboards[a]
         guard artboard.move(items, into: parent, at: index) else { return }
         changeStructure(actionName: "Reorder Layers", undoManager: undoManager) {
+            pages[p].artboards[a] = artboard
+        }
+    }
+
+    /// Hides or shows a shape or group. A group hides everything inside it.
+    func setHidden(_ id: UUID, _ hidden: Bool, undoManager: UndoManager?) {
+        changeFlag(of: id, actionName: hidden ? "Hide" : "Show", undoManager: undoManager,
+                   layer: { $0.isHidden = hidden }, group: { $0.isHidden = hidden })
+    }
+
+    /// Locks or unlocks a shape or group. A group locks everything inside it.
+    func setLocked(_ id: UUID, _ locked: Bool, undoManager: UndoManager?) {
+        changeFlag(of: id, actionName: locked ? "Lock" : "Unlock", undoManager: undoManager,
+                   layer: { $0.isLocked = locked }, group: { $0.isLocked = locked })
+    }
+
+    private func changeFlag(
+        of id: UUID, actionName: String, undoManager: UndoManager?,
+        layer changeLayer: (inout Layer) -> Void, group changeGroup: (inout LayerGroup) -> Void
+    ) {
+        guard let (p, a) = locate(item: id) else { return }
+        var artboard = pages[p].artboards[a]
+        if let l = artboard.layers.firstIndex(where: { $0.id == id }) {
+            changeLayer(&artboard.layers[l])
+        } else if let g = artboard.groups.firstIndex(where: { $0.id == id }) {
+            changeGroup(&artboard.groups[g])
+        }
+        guard artboard != pages[p].artboards[a] else { return }
+        changeStructure(actionName: actionName, undoManager: undoManager) {
             pages[p].artboards[a] = artboard
         }
     }

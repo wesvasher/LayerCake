@@ -3,11 +3,41 @@ import Foundation
 
 /// A named set of shapes and groups that select and move together, shown as a folder
 /// in the Layers panel. Groups can sit inside other groups.
-struct LayerGroup: Identifiable, Hashable, Codable {
+struct LayerGroup: Identifiable, Hashable {
     var id = UUID()
     var name: String
     /// The group this one sits in, or nil at the top level of its artboard.
     var parentID: LayerGroup.ID? = nil
+    /// Hides everything in the group.
+    var isHidden = false
+    /// Locks everything in the group.
+    var isLocked = false
+}
+
+extension LayerGroup: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, parentID, isHidden, isLocked
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            name: try c.decode(String.self, forKey: .name),
+            parentID: try c.decodeIfPresent(UUID.self, forKey: .parentID),
+            isHidden: try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false,
+            isLocked: try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(parentID, forKey: .parentID)
+        try c.encode(isHidden, forKey: .isHidden)
+        try c.encode(isLocked, forKey: .isLocked)
+    }
 }
 
 /// An artboard's layers as a tree: shapes, and groups holding more of the same.
@@ -52,10 +82,13 @@ indirect enum LayerNode: Identifiable, Hashable {
                 name: layer.name,
                 kind: layer.kind,
                 frame: layer.frame.offsetBy(dx: offset.width, dy: offset.height),
-                fill: layer.fill
+                fill: layer.fill,
+                isHidden: layer.isHidden,
+                isLocked: layer.isLocked
             ))
         case .group(let group, let children):
-            .group(LayerGroup(name: group.name), children: children.map { $0.copied(offset: offset) })
+            .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),
+                   children: children.map { $0.copied(offset: offset) })
         }
     }
 }
@@ -174,6 +207,32 @@ extension Artboard {
             next = group(withID: id)?.parentID
         }
         return result
+    }
+
+    /// Whether a shape or group is hidden, by itself or by a group it's in.
+    func isHidden(_ item: UUID) -> Bool {
+        flag(item, layer: \.isHidden, group: \.isHidden)
+    }
+
+    /// Whether a shape or group is locked, by itself or by a group it's in.
+    func isLocked(_ item: UUID) -> Bool {
+        flag(item, layer: \.isLocked, group: \.isLocked)
+    }
+
+    /// A shape's or group's own hidden setting, ignoring the groups it's in.
+    func layerOrGroupHidden(_ item: UUID) -> Bool {
+        layers.first { $0.id == item }?.isHidden ?? group(withID: item)?.isHidden ?? false
+    }
+
+    /// A shape's or group's own locked setting, ignoring the groups it's in.
+    func layerOrGroupLocked(_ item: UUID) -> Bool {
+        layers.first { $0.id == item }?.isLocked ?? group(withID: item)?.isLocked ?? false
+    }
+
+    private func flag(_ item: UUID, layer: KeyPath<Layer, Bool>, group: KeyPath<LayerGroup, Bool>) -> Bool {
+        if let shape = layers.first(where: { $0.id == item }), shape[keyPath: layer] { return true }
+        if let own = self.group(withID: item), own[keyPath: group] { return true }
+        return ancestors(of: item).contains { self.group(withID: $0)?[keyPath: group] == true }
     }
 
     /// The shape itself, or every shape inside a group.

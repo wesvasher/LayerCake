@@ -76,7 +76,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked
     }
 
     init(from decoder: Decoder) throws {
@@ -87,7 +87,9 @@ extension Layer: Codable {
             kind: try c.decode(Kind.self, forKey: .kind),
             frame: try c.decode(CGRect.self, forKey: .frame),
             fill: Color(try c.decode(Color.Resolved.self, forKey: .fill)),
-            groupID: try c.decodeIfPresent(UUID.self, forKey: .groupID)
+            groupID: try c.decodeIfPresent(UUID.self, forKey: .groupID),
+            isHidden: try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false,
+            isLocked: try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
         )
     }
 
@@ -99,6 +101,8 @@ extension Layer: Codable {
         try c.encode(frame, forKey: .frame)
         try c.encode(fill.resolve(in: EnvironmentValues()), forKey: .fill)
         try c.encodeIfPresent(groupID, forKey: .groupID)
+        try c.encode(isHidden, forKey: .isHidden)
+        try c.encode(isLocked, forKey: .isLocked)
     }
 }
 

@@ -10,8 +10,8 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             DocumentSidebar(document: document)
-                // No real minimum, so the sidebar can be dragged as narrow as you like.
-                .navigationSplitViewColumnWidth(min: 1, ideal: 400, max: 2000)
+                // Narrow enough to tuck away, wide enough that names still show.
+                .navigationSplitViewColumnWidth(min: 120, ideal: 400, max: 2000)
         } detail: {
             CanvasView(document: document)
                 .inspector(isPresented: $showInspector) {
@@ -284,13 +284,16 @@ struct ArtboardView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Rectangle().fill(artboard.background)
-            ForEach(artboard.layers) { layer in
+            // Hidden shapes aren't drawn. Locked ones are, but clicks and drags pass
+            // through them to the frame underneath.
+            ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
                 shape(for: layer)
                     .frame(width: layer.frame.width, height: layer.frame.height)
                     .contentShape(Rectangle())
                     .offset(x: layer.frame.minX, y: layer.frame.minY)
                     .onTapGesture { click(layer) }
                     .gesture(moveGesture(for: layer))
+                    .allowsHitTesting(!artboard.isLocked(layer.id))
             }
             // An outline around each selected shape, and around everything in each selected group.
             ForEach(selectionBounds, id: \.id) { item in
@@ -301,7 +304,8 @@ struct ArtboardView: View {
                     .offset(x: item.bounds.minX, y: item.bounds.minY)
                     .allowsHitTesting(false)
             }
-            if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }) {
+            if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
+               !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
                 resizeHandles(for: selected)
             }
             DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
