@@ -42,18 +42,39 @@ struct Artboard: Identifiable, Hashable {
     }
 }
 
+/// One infinite canvas holding any number of artboards.
+struct Page: Identifiable, Hashable {
+    let id = UUID()
+    var name: String
+    var artboards: [Artboard]
+}
+
 /// What's selected: one layer or one whole artboard.
 enum Selection: Hashable {
     case layer(Layer.ID)
     case artboard(Artboard.ID)
 }
 
-/// The open design: its artboards plus what's currently selected.
+/// The open design: its pages, which page is showing, and what's selected.
 @MainActor
 @Observable
 final class DesignDocument {
-    var artboards: [Artboard]
+    var pages: [Page]
+    /// The page shown on the canvas. Change it with `showPage(_:)`, which also clears the selection.
+    private(set) var currentPageID: Page.ID
     var selection: Selection?
+
+    /// The current page's artboards.
+    var artboards: [Artboard] {
+        get { pages[currentPageIndex].artboards }
+        set { pages[currentPageIndex].artboards = newValue }
+    }
+
+    var currentPage: Page { pages[currentPageIndex] }
+
+    private var currentPageIndex: Int {
+        pages.firstIndex { $0.id == currentPageID } ?? 0
+    }
 
     /// The selected layer's ID, or nil when nothing or an artboard is selected.
     /// Setting it selects that layer.
@@ -69,6 +90,16 @@ final class DesignDocument {
         set { selection = newValue.map(Selection.artboard) }
     }
 
+    /// The artboard the sidebar's Layers column lists: the selected artboard, else the one
+    /// holding the selected layer, else the current page's first artboard.
+    var focusedArtboardID: Artboard.ID? {
+        switch selection {
+        case .artboard(let id): return id
+        case .layer(let id): return locate(layer: id).map { pages[$0.page].artboards[$0.artboard].id }
+        case nil: return artboards.first?.id
+        }
+    }
+
     /// Edits sharing a key within this window collapse into one undo step,
     /// so dragging a color picker or a slider is undone in one go.
     @ObservationIgnored private var lastCoalesceKey: String?
@@ -76,7 +107,9 @@ final class DesignDocument {
     static let coalesceWindow: TimeInterval = 1.0
 
     init(artboards: [Artboard] = [.sample]) {
-        self.artboards = artboards
+        let page = Page(name: "Page 1", artboards: artboards)
+        pages = [page]
+        currentPageID = page.id
     }
 
     var selectedLayer: Layer? {
@@ -88,13 +121,110 @@ final class DesignDocument {
     }
 
     func artboard(withID id: Artboard.ID) -> Artboard? {
-        artboards.first { $0.id == id }
+        locate(artboard: id).map { pages[$0.page].artboards[$0.artboard] }
     }
 
     func layer(withID id: Layer.ID) -> Layer? {
-        guard let (a, l) = indices(of: id) else { return nil }
-        return artboards[a].layers[l]
+        locate(layer: id).map { pages[$0.page].artboards[$0.artboard].layers[$0.layer] }
     }
+
+    // MARK: - Pages and artboards
+
+    /// Shows a page on the canvas and clears the selection, which belonged to the old page.
+    func showPage(_ id: Page.ID) {
+        guard id != currentPageID, pages.contains(where: { $0.id == id }) else { return }
+        currentPageID = id
+        selection = nil
+    }
+
+    /// Adds an empty page after the others and shows it.
+    @discardableResult
+    func addPage(undoManager: UndoManager?) -> Page.ID {
+        let page = Page(name: Self.nextName("Page", existing: pages.map(\.name)), artboards: [])
+        changeStructure(actionName: "New Page", undoManager: undoManager) {
+            pages.append(page)
+            currentPageID = page.id
+            selection = nil
+        }
+        return page.id
+    }
+
+    func renamePage(_ id: Page.ID, to name: String, undoManager: UndoManager?) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let p = pages.firstIndex(where: { $0.id == id }), pages[p].name != name else { return }
+        changeStructure(actionName: "Rename Page", undoManager: undoManager) {
+            pages[p].name = name
+        }
+    }
+
+    /// Deletes a page and everything on it. The last page can't be deleted.
+    func deletePage(_ id: Page.ID, undoManager: UndoManager?) {
+        guard pages.count > 1, let p = pages.firstIndex(where: { $0.id == id }) else { return }
+        changeStructure(actionName: "Delete Page", undoManager: undoManager) {
+            pages.remove(at: p)
+            if currentPageID == id {
+                currentPageID = pages[min(p, pages.count - 1)].id
+                selection = nil
+            }
+        }
+    }
+
+    /// Adds an 800×600 artboard to the current page, to the right of the others, and selects it.
+    @discardableResult
+    func addArtboard(undoManager: UndoManager?) -> Artboard.ID {
+        let gap: CGFloat = 100
+        let origin = artboards.isEmpty
+            ? CGPoint(x: 60, y: 80)
+            : CGPoint(x: artboards.map(\.canvasFrame.maxX).max()! + gap, y: artboards.map(\.origin.y).min()!)
+        let artboard = Artboard(
+            name: Self.nextName("Frame", existing: artboards.map(\.name)),
+            origin: origin,
+            size: CGSize(width: 800, height: 600),
+            layers: []
+        )
+        changeStructure(actionName: "New Frame", undoManager: undoManager) {
+            artboards.append(artboard)
+            selectedArtboardID = artboard.id
+        }
+        return artboard.id
+    }
+
+    /// "Page 3" when "Page 1" and "Page 2" exist: one more than the highest number in use.
+    static func nextName(_ base: String, existing: [String]) -> String {
+        let numbers = existing.compactMap { name -> Int? in
+            guard name.hasPrefix(base + " ") else { return nil }
+            return Int(name.dropFirst(base.count + 1))
+        }
+        return "\(base) \((numbers.max() ?? 0) + 1)"
+    }
+
+    /// Makes a change to pages or artboards as one undo step that puts back every page,
+    /// the current page and the selection exactly as they were.
+    private func changeStructure(actionName: String, undoManager: UndoManager?, _ change: () -> Void) {
+        let before = (pages, currentPageID, selection)
+        change()
+        lastCoalesceKey = nil
+        registerUndo(restoringStructure: before, actionName: actionName, undoManager: undoManager)
+    }
+
+    private func registerUndo(
+        restoringStructure state: ([Page], Page.ID, Selection?),
+        actionName: String,
+        undoManager: UndoManager?
+    ) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { document in
+            MainActor.assumeIsolated {
+                document.lastCoalesceKey = nil
+                let current = (document.pages, document.currentPageID, document.selection)
+                (document.pages, document.currentPageID, document.selection) = state
+                document.registerUndo(restoringStructure: current, actionName: actionName, undoManager: undoManager)
+            }
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    // MARK: - Editing layers and artboards
 
     /// Changes one layer and registers the reverse change with `undoManager`.
     ///
@@ -108,12 +238,12 @@ final class DesignDocument {
         now: Date = .now,
         _ change: (inout Layer) -> Void
     ) {
-        guard let (a, l) = indices(of: id) else { return }
-        let old = artboards[a].layers[l]
+        guard let (p, a, l) = locate(layer: id) else { return }
+        let old = pages[p].artboards[a].layers[l]
         var new = old
         change(&new)
         guard new != old else { return }
-        artboards[a].layers[l] = new
+        pages[p].artboards[a].layers[l] = new
 
         // The undo step registered by the run's first edit already restores
         // the layer as it was before the run started.
@@ -136,13 +266,13 @@ final class DesignDocument {
         now: Date = .now,
         _ change: (inout Artboard) -> Void
     ) {
-        guard let a = artboards.firstIndex(where: { $0.id == id }) else { return }
-        let old = artboards[a]
+        guard let (p, a) = locate(artboard: id) else { return }
+        let old = pages[p].artboards[a]
         var new = old
         change(&new)
         new.layers = old.layers
         guard new != old else { return }
-        artboards[a] = new
+        pages[p].artboards[a] = new
 
         if continuesRun(coalesceKey, at: now) { return }
 
@@ -152,11 +282,11 @@ final class DesignDocument {
     /// Changes an artboard's own settings without recording undo, for live feedback
     /// during a drag. Follow with `commitLiveEdit(from:actionName:undoManager:)`.
     func updateArtboardLive(_ id: Artboard.ID, _ change: (inout Artboard) -> Void) {
-        guard let a = artboards.firstIndex(where: { $0.id == id }) else { return }
-        var new = artboards[a]
+        guard let (p, a) = locate(artboard: id) else { return }
+        var new = pages[p].artboards[a]
         change(&new)
-        new.layers = artboards[a].layers
-        artboards[a] = new
+        new.layers = pages[p].artboards[a].layers
+        pages[p].artboards[a] = new
     }
 
     /// Records one undo step that returns the artboard's own settings to `original`,
@@ -173,8 +303,8 @@ final class DesignDocument {
     /// feedback while a corner handle is dragged. Its layers stay put on the canvas.
     /// Follow with `commitReframe(from:actionName:undoManager:)`.
     func reframeArtboardLive(_ id: Artboard.ID, to rect: CGRect) {
-        guard let a = artboards.firstIndex(where: { $0.id == id }) else { return }
-        artboards[a] = artboards[a].reframed(to: rect)
+        guard let (p, a) = locate(artboard: id) else { return }
+        pages[p].artboards[a] = pages[p].artboards[a].reframed(to: rect)
     }
 
     /// Records one undo step that returns the artboard, layers included, to `original`.
@@ -198,8 +328,8 @@ final class DesignDocument {
     /// Changes a layer without recording undo, for live feedback during a drag.
     /// Follow with `commitLiveEdit(from:actionName:undoManager:)` when the drag ends.
     func updateLayerLive(_ id: Layer.ID, _ change: (inout Layer) -> Void) {
-        guard let (a, l) = indices(of: id) else { return }
-        change(&artboards[a].layers[l])
+        guard let (p, a, l) = locate(layer: id) else { return }
+        change(&pages[p].artboards[a].layers[l])
     }
 
     /// Records one undo step that returns the layer to `original`,
@@ -215,9 +345,10 @@ final class DesignDocument {
         undoManager.registerUndo(withTarget: self) { document in
             MainActor.assumeIsolated {
                 document.lastCoalesceKey = nil
-                guard let (a, l) = document.indices(of: layer.id) else { return }
-                let current = document.artboards[a].layers[l]
-                document.artboards[a].layers[l] = layer
+                guard let (p, a, l) = document.locate(layer: layer.id) else { return }
+                document.reveal(page: p)
+                let current = document.pages[p].artboards[a].layers[l]
+                document.pages[p].artboards[a].layers[l] = layer
                 document.registerUndo(restoring: current, actionName: actionName, undoManager: undoManager)
             }
         }
@@ -230,11 +361,12 @@ final class DesignDocument {
         undoManager.registerUndo(withTarget: self) { document in
             MainActor.assumeIsolated {
                 document.lastCoalesceKey = nil
-                guard let a = document.artboards.firstIndex(where: { $0.id == artboard.id }) else { return }
-                let current = document.artboards[a]
+                guard let (p, a) = document.locate(artboard: artboard.id) else { return }
+                document.reveal(page: p)
+                let current = document.pages[p].artboards[a]
                 var restored = artboard
                 restored.layers = current.layers
-                document.artboards[a] = restored
+                document.pages[p].artboards[a] = restored
                 document.registerUndo(restoring: current, actionName: actionName, undoManager: undoManager)
             }
         }
@@ -248,19 +380,34 @@ final class DesignDocument {
         undoManager.registerUndo(withTarget: self) { document in
             MainActor.assumeIsolated {
                 document.lastCoalesceKey = nil
-                guard let a = document.artboards.firstIndex(where: { $0.id == artboard.id }) else { return }
-                let current = document.artboards[a]
-                document.artboards[a] = artboard
+                guard let (p, a) = document.locate(artboard: artboard.id) else { return }
+                document.reveal(page: p)
+                let current = document.pages[p].artboards[a]
+                document.pages[p].artboards[a] = artboard
                 document.registerUndo(restoringWhole: current, actionName: actionName, undoManager: undoManager)
             }
         }
         undoManager.setActionName(actionName)
     }
 
-    private func indices(of id: Layer.ID) -> (Int, Int)? {
-        for (a, artboard) in artboards.enumerated() {
-            if let l = artboard.layers.firstIndex(where: { $0.id == id }) {
-                return (a, l)
+    /// Undoing a change on another page shows that page, so the change is visible.
+    private func reveal(page p: Int) {
+        showPage(pages[p].id)
+    }
+
+    /// Where an artboard is, on any page.
+    private func locate(artboard id: Artboard.ID) -> (page: Int, artboard: Int)? {
+        for (p, page) in pages.enumerated() {
+            if let a = page.artboards.firstIndex(where: { $0.id == id }) { return (p, a) }
+        }
+        return nil
+    }
+
+    /// Where a layer is, on any page.
+    private func locate(layer id: Layer.ID) -> (page: Int, artboard: Int, layer: Int)? {
+        for (p, page) in pages.enumerated() {
+            for (a, artboard) in page.artboards.enumerated() {
+                if let l = artboard.layers.firstIndex(where: { $0.id == id }) { return (p, a, l) }
             }
         }
         return nil

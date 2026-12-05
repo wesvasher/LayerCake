@@ -5,8 +5,8 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            LayersSidebar(document: document)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 220)
+            DocumentSidebar(document: document)
+                .navigationSplitViewColumnWidth(min: 340, ideal: 400)
         } detail: {
             CanvasView(document: document)
                 .inspector(isPresented: .constant(true)) {
@@ -14,24 +14,6 @@ struct ContentView: View {
                         .inspectorColumnWidth(min: 220, ideal: 260)
                 }
         }
-    }
-}
-
-struct LayersSidebar: View {
-    @Bindable var document: DesignDocument
-
-    var body: some View {
-        List(selection: $document.selectedLayerID) {
-            ForEach(document.artboards) { artboard in
-                Section(artboard.name) {
-                    ForEach(artboard.layers.reversed()) { layer in
-                        Label(layer.name, systemImage: layer.kind == .rectangle ? "rectangle" : "circle")
-                            .tag(layer.id)
-                    }
-                }
-            }
-        }
-        .navigationTitle("Layers")
     }
 }
 

@@ -507,3 +507,133 @@ struct FrameMoveTests {
         #expect(!undo.canUndo)
     }
 }
+
+@MainActor
+struct PageTests {
+    func makeUndo() -> UndoManager {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        return undo
+    }
+
+    /// Runs `body` as one undo group, as a user action would be.
+    func step(_ undo: UndoManager, _ body: () -> Void) {
+        undo.beginUndoGrouping()
+        body()
+        undo.endUndoGrouping()
+    }
+
+    @Test func newDocumentHasOnePage() {
+        let document = DesignDocument()
+        #expect(document.pages.map(\.name) == ["Page 1"])
+        #expect(document.currentPage.artboards == document.artboards)
+    }
+
+    @Test func addingAPageShowsItEmptyAndClearsTheSelection() {
+        let document = DesignDocument()
+        let undo = makeUndo()
+        let firstPage = document.currentPageID
+        document.selectedLayerID = document.artboards[0].layers[0].id
+
+        step(undo) { document.addPage(undoManager: undo) }
+        #expect(document.pages.map(\.name) == ["Page 1", "Page 2"])
+        #expect(document.currentPageID != firstPage)
+        #expect(document.artboards.isEmpty)
+        #expect(document.selection == nil)
+
+        undo.undo()
+        #expect(document.pages.count == 1)
+        #expect(document.currentPageID == firstPage)
+        #expect(document.selectedLayerID == document.artboards[0].layers[0].id)
+    }
+
+    @Test func eachPageKeepsItsOwnFrames() {
+        let document = DesignDocument()
+        let firstPage = document.currentPageID
+        let secondPage = document.addPage(undoManager: nil)
+        document.addArtboard(undoManager: nil)
+        #expect(document.artboards.map(\.name) == ["Frame 1"])
+
+        document.showPage(firstPage)
+        #expect(document.artboards.map(\.name) == ["Desktop"])
+        document.showPage(secondPage)
+        #expect(document.artboards.map(\.name) == ["Frame 1"])
+    }
+
+    @Test func renamingTrimsAndIgnoresBlankNames() {
+        let document = DesignDocument()
+        let id = document.currentPageID
+        document.renamePage(id, to: "  Home  ", undoManager: nil)
+        #expect(document.currentPage.name == "Home")
+        document.renamePage(id, to: "   ", undoManager: nil)
+        #expect(document.currentPage.name == "Home")
+    }
+
+    @Test func deletingAPageShowsANeighbourAndUndoBringsItBack() {
+        let document = DesignDocument()
+        let undo = makeUndo()
+        let first = document.currentPageID
+        let second = document.addPage(undoManager: nil)
+
+        step(undo) { document.deletePage(second, undoManager: undo) }
+        #expect(document.pages.map(\.id) == [first])
+        #expect(document.currentPageID == first)
+
+        undo.undo()
+        #expect(document.pages.map(\.id) == [first, second])
+        #expect(document.currentPageID == second)
+    }
+
+    @Test func theLastPageCannotBeDeleted() {
+        let document = DesignDocument()
+        document.deletePage(document.currentPageID, undoManager: nil)
+        #expect(document.pages.count == 1)
+    }
+
+    @Test func newFramesGoToTheRightOfTheOthersAndAreSelected() {
+        let document = DesignDocument()
+        let existing = document.artboards[0]
+        let id = document.addArtboard(undoManager: nil)
+        let added = document.artboard(withID: id)!
+        #expect(added.name == "Frame 1")
+        #expect(added.origin == CGPoint(x: existing.canvasFrame.maxX + 100, y: existing.origin.y))
+        #expect(document.selectedArtboardID == id)
+        #expect(document.addArtboard(undoManager: nil) != id)
+        #expect(document.artboards.last?.name == "Frame 2")
+    }
+
+    @Test func nextNameCountsPastTheHighestNumber() {
+        #expect(DesignDocument.nextName("Page", existing: []) == "Page 1")
+        #expect(DesignDocument.nextName("Page", existing: ["Page 1", "Page 4", "Home"]) == "Page 5")
+    }
+
+    @Test func undoingAnEditOnAnotherPageShowsThatPage() {
+        let document = DesignDocument()
+        let undo = makeUndo()
+        let first = document.currentPageID
+        let layerID = document.artboards[0].layers[0].id
+
+        step(undo) {
+            document.updateLayer(layerID, actionName: "Rename Layer", undoManager: undo) { $0.name = "Card" }
+        }
+        document.addPage(undoManager: nil)
+        #expect(document.currentPageID != first)
+
+        undo.undo()
+        #expect(document.currentPageID == first)
+        #expect(document.layer(withID: layerID)?.name == "Background Card")
+    }
+
+    @Test func layersColumnFollowsTheSelection() {
+        let document = DesignDocument()
+        let first = document.artboards[0]
+        let second = document.addArtboard(undoManager: nil)
+
+        document.selection = nil
+        #expect(document.focusedArtboardID == first.id)
+        document.selectedArtboardID = second
+        #expect(document.focusedArtboardID == second)
+        document.selectedLayerID = first.layers[1].id
+        #expect(document.focusedArtboardID == first.id)
+    }
+}
