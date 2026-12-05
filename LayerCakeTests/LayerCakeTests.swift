@@ -1064,3 +1064,76 @@ struct HideAndLockTests {
         #expect(open[2].parent == group)
     }
 }
+
+@MainActor
+struct AddShapeTests {
+    @Test func newShapesGoInTheMiddleOfTheFrameOnTop() throws {
+        let document = DesignDocument.untitled()
+        let undo = UndoManager()
+        let id = try #require(document.addShape(.rectangle, undoManager: undo))
+        let artboard = document.artboards[0]
+        #expect(artboard.layers.last?.id == id)
+        #expect(artboard.layers.last?.name == "Rectangle 1")
+        #expect(artboard.layers.last?.frame == CGRect(x: 350, y: 250, width: 100, height: 100))
+        #expect(document.selectedLayerID == id)
+
+        document.addShape(.rectangle, undoManager: undo)
+        #expect(document.artboards[0].layers.last?.name == "Rectangle 2")
+        undo.undo()
+        undo.undo()
+        #expect(document.artboards[0].layers.isEmpty)
+    }
+
+    @Test func linesAndArrowsAreThinAndWide() throws {
+        let document = DesignDocument.untitled()
+        let line = try #require(document.addShape(.line, undoManager: nil))
+        let arrow = try #require(document.addShape(.arrow, undoManager: nil))
+        #expect(document.layer(withID: line)?.frame.size == CGSize(width: 200, height: 2))
+        #expect(document.layer(withID: arrow)?.frame.size == CGSize(width: 200, height: 16))
+        #expect(document.layer(withID: arrow)?.name == "Arrow 1")
+    }
+
+    @Test func noShapeWithoutAFrame() {
+        let document = DesignDocument(artboards: [])
+        #expect(document.addShape(.ellipse, undoManager: nil) == nil)
+    }
+
+    @Test func allShapeKindsSave() throws {
+        let document = DesignDocument.untitled()
+        for kind in Layer.Kind.allCases { document.addShape(kind, undoManager: nil) }
+        let loaded = DesignDocument.untitled()
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        #expect(loaded.artboards[0].layers.map(\.kind) == Layer.Kind.allCases)
+    }
+}
+
+@MainActor
+struct FrameDrawingTests {
+    @Test func aDraggedRectangleBecomesCanvasPoints() {
+        let viewport = CanvasViewport(pan: CGSize(width: 100, height: 50), zoom: 2)
+        let screen = FrameDrawingLayer.screenRect(from: CGPoint(x: 300, y: 250), to: CGPoint(x: 100, y: 450), square: false)
+        #expect(screen == CGRect(x: 100, y: 250, width: 200, height: 200))
+        #expect(FrameDrawingLayer.canvasRect(for: screen, viewport: viewport) == CGRect(x: 0, y: 100, width: 100, height: 100))
+    }
+
+    @Test func shiftMakesASquare() {
+        let rect = FrameDrawingLayer.screenRect(from: .zero, to: CGPoint(x: 50, y: -20), square: true)
+        #expect(rect == CGRect(x: 0, y: -50, width: 50, height: 50))
+    }
+
+    @Test func aClickMakesADefaultFrame() {
+        let rect = FrameDrawingLayer.canvasRect(for: CGRect(x: 40, y: 60, width: 1, height: 0), viewport: CanvasViewport())
+        #expect(rect == CGRect(x: 40, y: 60, width: 100, height: 100))
+    }
+
+    @Test func drawnFramesAreSelectedAndNamedInOrder() {
+        let document = DesignDocument.untitled()
+        let undo = UndoManager()
+        let id = document.addArtboard(at: CGRect(x: 10.4, y: 20.6, width: 300.2, height: 200), undoManager: undo)
+        #expect(document.selectedArtboardID == id)
+        #expect(document.artboard(withID: id)?.canvasFrame == CGRect(x: 10, y: 21, width: 300, height: 200))
+        #expect(document.artboard(withID: id)?.name == "Frame 2")
+        undo.undo()
+        #expect(document.artboards.count == 1)
+    }
+}

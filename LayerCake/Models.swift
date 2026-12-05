@@ -3,7 +3,44 @@ import SwiftUI
 /// A single shape on an artboard.
 struct Layer: Identifiable, Hashable {
     enum Kind: String, CaseIterable, Codable {
-        case rectangle, ellipse
+        case rectangle, ellipse, line, arrow
+
+        /// The name new shapes of this kind get, before their number.
+        var title: String {
+            switch self {
+            case .rectangle: "Rectangle"
+            case .ellipse: "Ellipse"
+            case .line: "Line"
+            case .arrow: "Arrow"
+            }
+        }
+
+        /// The SF Symbol for this kind, in menus and the Layers panel.
+        var systemImage: String {
+            switch self {
+            case .rectangle: "rectangle"
+            case .ellipse: "circle"
+            case .line: "line.diagonal"
+            case .arrow: "arrow.right"
+            }
+        }
+
+        /// A new shape's size, like Figma's defaults. Lines and arrows are thin and wide.
+        var defaultSize: CGSize {
+            switch self {
+            case .rectangle, .ellipse: CGSize(width: 100, height: 100)
+            case .line: CGSize(width: 200, height: 2)
+            case .arrow: CGSize(width: 200, height: 16)
+            }
+        }
+
+        /// A new shape's color: Figma's light grey for shapes, black for lines and arrows.
+        var defaultFill: Color {
+            switch self {
+            case .rectangle, .ellipse: Color(red: 217 / 255, green: 217 / 255, blue: 217 / 255)
+            case .line, .arrow: .black
+            }
+        }
     }
 
     var id = UUID()
@@ -230,10 +267,18 @@ final class DesignDocument {
         let origin = artboards.isEmpty
             ? CGPoint(x: 60, y: 80)
             : CGPoint(x: artboards.map(\.canvasFrame.maxX).max()! + gap, y: artboards.map(\.origin.y).min()!)
+        return addArtboard(at: CGRect(origin: origin, size: CGSize(width: 800, height: 600)), undoManager: undoManager)
+    }
+
+    /// Adds an empty frame covering `rect` on the canvas, on top of the page's other frames,
+    /// and selects it. Its edges are rounded to whole points, and it's at least 1×1.
+    @discardableResult
+    func addArtboard(at rect: CGRect, undoManager: UndoManager?) -> Artboard.ID {
+        let rect = rect.standardized
         let artboard = Artboard(
             name: Self.nextName("Frame", existing: artboards.map(\.name)),
-            origin: origin,
-            size: CGSize(width: 800, height: 600),
+            origin: CGPoint(x: rect.minX.rounded(), y: rect.minY.rounded()),
+            size: CGSize(width: max(rect.width.rounded(), 1), height: max(rect.height.rounded(), 1)),
             layers: []
         )
         changeStructure(actionName: "New Frame", undoManager: undoManager) {
@@ -241,6 +286,31 @@ final class DesignDocument {
             selectedArtboardID = artboard.id
         }
         return artboard.id
+    }
+
+    /// Adds a new shape of `kind` in the middle of the focused frame, on top of everything
+    /// else in it, and selects it. Returns nil when the page has no frames.
+    @discardableResult
+    func addShape(_ kind: Layer.Kind, undoManager: UndoManager?) -> Layer.ID? {
+        guard let id = focusedArtboardID, let (p, a) = locate(artboard: id) else { return nil }
+        let artboard = pages[p].artboards[a]
+        let size = kind.defaultSize
+        let layer = Layer(
+            name: Self.nextName(kind.title, existing: artboard.layers.map(\.name)),
+            kind: kind,
+            frame: CGRect(
+                x: ((artboard.size.width - size.width) / 2).rounded(),
+                y: ((artboard.size.height - size.height) / 2).rounded(),
+                width: size.width,
+                height: size.height
+            ),
+            fill: kind.defaultFill
+        )
+        changeStructure(actionName: "Add \(kind.title)", undoManager: undoManager) {
+            pages[p].artboards[a].layers.append(layer)
+            selectedLayerID = layer.id
+        }
+        return layer.id
     }
 
     /// How far a duplicate sits from its original, down and to the right.

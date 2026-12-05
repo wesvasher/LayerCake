@@ -5,6 +5,8 @@ struct ContentView: View {
     let document: DesignDocument
     @State private var sidebarVisibility = NavigationSplitViewVisibility.all
     @State private var showInspector = true
+    /// What dragging on the canvas does.
+    @State private var tool = CanvasTool.move
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
@@ -13,19 +15,40 @@ struct ContentView: View {
                 // Narrow enough to tuck away, wide enough that names still show.
                 .navigationSplitViewColumnWidth(min: 120, ideal: 400, max: 2000)
         } detail: {
-            CanvasView(document: document)
+            CanvasView(document: document, tool: $tool)
                 .inspector(isPresented: $showInspector) {
                     InspectorView(document: document)
                         .inspectorColumnWidth(min: 220, ideal: 260)
                 }
+                .toolbar {
+                    // Pinned to the right of the window's top bar.
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Toggle(isOn: Binding(
+                            get: { tool == .frame },
+                            set: { tool = $0 ? .frame : .move }
+                        )) {
+                            Label("Frame", systemImage: "number")
+                        }
+                        .help("Draw a frame (F)")
+
+                        Menu {
+                            ForEach(Layer.Kind.allCases, id: \.self) { kind in
+                                Button(kind.title, systemImage: kind.systemImage) {
+                                    document.addShape(kind, undoManager: undoManager)
+                                }
+                            }
+                        } label: {
+                            Label("Add", systemImage: "plus")
+                        }
+                        .help("Add a shape to the frame")
+                        .disabled(document.focusedArtboardID == nil)
+                    }
+                }
         }
-        // Edit → Duplicate (⌘D) acts on this window's selected shape, and is off without one.
         // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
-        // Escape steps out of the selection: to the shape's group, then the next group up,
-        // then the frame, then nothing.
-        .background { EscapeKeyReader { document.selectParent() } }
+        .background { KeyDownReader(handler: handleKey) }
         // View → Hide/Show Sidebars (⌘.)
         .focusedSceneValue(\.toggleSidebars, ToggleSidebarsAction(anyShown: anySidebarShown) {
             withAnimation { toggleSidebars() }
@@ -44,6 +67,26 @@ struct ContentView: View {
         )
     }
 
+    /// F switches to drawing a frame, and again back. Escape puts the frame tool down,
+    /// or else steps out of the selection: to the shape's group, then the next group up,
+    /// then the frame, then nothing.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard event.hasNoModifiers else { return false }
+        if event.keyCode == NSEvent.escapeKeyCode {
+            if tool != .move {
+                tool = .move
+            } else {
+                document.selectParent()
+            }
+            return true
+        }
+        if event.charactersIgnoringModifiers?.lowercased() == "f" {
+            tool = tool == .frame ? .move : .frame
+            return true
+        }
+        return false
+    }
+
     private var anySidebarShown: Bool {
         sidebarVisibility != .detailOnly || showInspector
     }
@@ -59,6 +102,8 @@ struct ContentView: View {
 /// An endless canvas. Middle-drag or a trackpad scroll pans; the mouse wheel or a pinch zooms.
 struct CanvasView: View {
     @Bindable var document: DesignDocument
+    /// What dragging on the canvas does.
+    @Binding var tool: CanvasTool
 
     @State private var viewport = CanvasViewport()
     /// The pan when the current middle-button drag began.
@@ -88,6 +133,15 @@ struct CanvasView: View {
                     .offset(viewport.pan)
             }
             .clipped()
+            // With the frame tool, dragging anywhere draws a new frame, even over other frames.
+            .overlay {
+                if tool == .frame {
+                    FrameDrawingLayer(viewport: viewport) { rect in
+                        document.addArtboard(at: rect, undoManager: undoManager)
+                        tool = .move
+                    }
+                }
+            }
             // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
             .contentShape(Rectangle())
             .overlay(alignment: .bottomTrailing) {
@@ -289,7 +343,8 @@ struct ArtboardView: View {
             ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
                 shape(for: layer)
                     .frame(width: layer.frame.width, height: layer.frame.height)
-                    .contentShape(Rectangle())
+                    // Thin lines get a few extra points around them to be easier to click.
+                    .contentShape(Rectangle().inset(by: layer.frame.height < 8 ? -4 : 0))
                     .offset(x: layer.frame.minX, y: layer.frame.minY)
                     .onTapGesture { click(layer) }
                     .gesture(moveGesture(for: layer))
@@ -521,8 +576,9 @@ struct ArtboardView: View {
     @ViewBuilder
     private func shape(for layer: Layer) -> some View {
         switch layer.kind {
-        case .rectangle: Rectangle().fill(layer.fill)
+        case .rectangle, .line: Rectangle().fill(layer.fill)
         case .ellipse: Ellipse().fill(layer.fill)
+        case .arrow: ArrowShape().fill(layer.fill)
         }
     }
 }
@@ -763,7 +819,116 @@ struct InspectorView: View {
     }
 }
 
+/// What dragging on the canvas does.
+enum CanvasTool {
+    /// Select and move shapes and frames.
+    case move
+    /// Draw a new frame (F).
+    case frame
+}
+
+/// Covers the canvas while the frame tool is on: the pointer is a crosshair, and dragging
+/// draws a new frame. A click without dragging makes a 100×100 frame there. Hold ⇧ for a square.
+struct FrameDrawingLayer: View {
+    let viewport: CanvasViewport
+    /// The new frame's rectangle, in canvas points.
+    let onDraw: (CGRect) -> Void
+
+    @State private var start: CGPoint?
+    @State private var current: CGPoint?
+
+    /// A click this short, in screen points, makes a default-size frame instead.
+    private static let clickSlop: CGFloat = 3
+    static let clickSize = CGSize(width: 100, height: 100)
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .pointerStyle(.rectSelection)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        start = value.startLocation
+                        current = value.location
+                    }
+                    .onEnded { value in
+                        let rect = Self.screenRect(from: value.startLocation, to: value.location,
+                                                   square: NSEvent.modifierFlags.contains(.shift))
+                        start = nil
+                        current = nil
+                        onDraw(Self.canvasRect(for: rect, viewport: viewport))
+                    }
+            )
+            .overlay(alignment: .topLeading) {
+                if let start, let current {
+                    let rect = Self.screenRect(from: start, to: current, square: NSEvent.modifierFlags.contains(.shift))
+                    let size = Self.canvasRect(for: rect, viewport: viewport).size
+                    Rectangle()
+                        .fill(Color.frameHighlight.opacity(0.06))
+                        .strokeBorder(Color.frameHighlight, lineWidth: 1)
+                        .frame(width: rect.width, height: rect.height)
+                        .overlay(alignment: .bottom) {
+                            Text("\(Int(size.width)) × \(Int(size.height))")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.frameHighlight, in: RoundedRectangle(cornerRadius: 3))
+                                .fixedSize()
+                                .offset(y: 24)
+                        }
+                        .offset(x: rect.minX, y: rect.minY)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    /// The rectangle between two screen points; with `square`, its shorter side grows to match.
+    static func screenRect(from start: CGPoint, to end: CGPoint, square: Bool) -> CGRect {
+        var dx = end.x - start.x
+        var dy = end.y - start.y
+        if square {
+            let side = max(abs(dx), abs(dy))
+            dx = dx < 0 ? -side : side
+            dy = dy < 0 ? -side : side
+        }
+        return CGRect(x: start.x, y: start.y, width: dx, height: dy).standardized
+    }
+
+    /// A screen rectangle in canvas points, or a 100×100 frame at its corner for a click.
+    static func canvasRect(for screen: CGRect, viewport: CanvasViewport) -> CGRect {
+        let origin = CGPoint(
+            x: ((screen.minX - viewport.pan.width) / viewport.zoom).rounded(),
+            y: ((screen.minY - viewport.pan.height) / viewport.zoom).rounded()
+        )
+        if screen.width < clickSlop && screen.height < clickSlop {
+            return CGRect(origin: origin, size: clickSize)
+        }
+        return CGRect(origin: origin, size: CGSize(
+            width: (screen.width / viewport.zoom).rounded(),
+            height: (screen.height / viewport.zoom).rounded()
+        ))
+    }
+}
+
 #Preview {
     ContentView(document: DesignDocument())
         .frame(width: 1280, height: 800)
+}
+
+/// A left-to-right arrow filling its frame: a 2-point shaft along the middle and
+/// a triangular head as tall as the frame at the right end.
+struct ArrowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let headLength = min(rect.height, rect.width / 2)
+        let shaft = min(2, rect.height)
+        var path = Path()
+        path.addRect(CGRect(x: rect.minX, y: rect.midY - shaft / 2,
+                            width: rect.width - headLength, height: shaft))
+        path.move(to: CGPoint(x: rect.maxX - headLength, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX - headLength, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
 }

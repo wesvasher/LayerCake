@@ -1,30 +1,28 @@
 import AppKit
 import SwiftUI
 
-/// Calls `action` when Escape is pressed in this view's window, unless text is being
-/// typed, where Escape keeps its usual job of cancelling the edit.
+/// Passes key presses in this view's window to `handler`, unless text is being typed,
+/// where keys keep their usual jobs (Escape cancels the edit, letters type).
+/// The handler returns true for keys it used, which then go no further.
 ///
 /// SwiftUI's key handlers need keyboard focus on a particular view; this watches the
-/// whole window instead, so Escape works wherever the user last clicked.
-struct EscapeKeyReader: NSViewRepresentable {
-    var action: () -> Void
+/// whole window instead, so shortcuts work wherever the user last clicked.
+struct KeyDownReader: NSViewRepresentable {
+    var handler: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> ReaderView {
         let view = ReaderView()
-        view.action = action
+        view.handler = handler
         return view
     }
 
     func updateNSView(_ view: ReaderView, context: Context) {
-        view.action = action
+        view.handler = handler
     }
 
     final class ReaderView: NSView {
-        var action: () -> Void = {}
+        var handler: (NSEvent) -> Bool = { _ in false }
         private var monitor: Any?
-
-        /// The Escape key's code on every Mac keyboard.
-        private static let escapeKeyCode: UInt16 = 53
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -48,11 +46,18 @@ struct EscapeKeyReader: NSViewRepresentable {
         }
 
         private func handle(_ event: NSEvent) -> Bool {
-            guard event.window === window, event.keyCode == Self.escapeKeyCode,
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
-                  !(window?.firstResponder is NSText) else { return false }
-            action()
-            return true
+            guard event.window === window, !(window?.firstResponder is NSText) else { return false }
+            return handler(event)
         }
+    }
+}
+
+extension NSEvent {
+    /// The Escape key's code on every Mac keyboard.
+    static let escapeKeyCode: UInt16 = 53
+
+    /// Whether ⌘, ⌥, ⌃ and ⇧ are all up.
+    var hasNoModifiers: Bool {
+        modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
     }
 }

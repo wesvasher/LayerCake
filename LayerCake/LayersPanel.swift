@@ -332,7 +332,7 @@ struct LayerRow: View {
     private var icon: String {
         switch row.node {
         case .group: "square.dashed"
-        case .shape(let layer): layer.kind == .rectangle ? "rectangle" : "circle"
+        case .shape(let layer): layer.kind.systemImage
         }
     }
 }
