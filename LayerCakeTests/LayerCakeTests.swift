@@ -380,17 +380,21 @@ struct ResizingTests {
 
 struct ScrubbingTests {
     @Test func rightRaisesAndLeftLowers() {
-        #expect(Scrubbing.advance(100, deltaX: 12, fast: false) == 112)
-        #expect(Scrubbing.advance(100, deltaX: -12, fast: false) == 88)
+        #expect(Scrubbing.advance(100, deltaX: 12, precise: false) == 112)
+        #expect(Scrubbing.advance(100, deltaX: -12, precise: false) == 88)
     }
 
-    @Test func shiftMovesTenTimesFaster() {
-        #expect(Scrubbing.advance(100, deltaX: 3, fast: true) == 130)
+    @Test func shiftMovesTenTimesSlowerInTenths() {
+        let raw = Scrubbing.advance(100, deltaX: 3, precise: true)
+        #expect(abs(raw - 100.3) < 0.0001)
+        #expect(Scrubbing.value(fromRaw: raw, minimum: nil, precise: true) == 100.3)
+        // Without ⇧ the same value shows as a whole point.
+        #expect(Scrubbing.value(fromRaw: raw, minimum: nil) == 100)
     }
 
     @Test func slowMovementsAddUpInsteadOfRoundingAway() {
         var raw: CGFloat = 50
-        for _ in 0..<4 { raw = Scrubbing.advance(raw, deltaX: 0.3, fast: false) }
+        for _ in 0..<4 { raw = Scrubbing.advance(raw, deltaX: 0.3, precise: false) }
         #expect(Scrubbing.value(fromRaw: raw, minimum: nil) == 51)
     }
 

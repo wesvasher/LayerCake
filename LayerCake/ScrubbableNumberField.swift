@@ -5,24 +5,74 @@ import SwiftUI
 enum Scrubbing {
     /// How much the value changes per point the pointer moves sideways.
     static let step: CGFloat = 1
-    /// The multiplier while ⇧ is held, for big changes.
-    static let fastMultiplier: CGFloat = 10
+    /// The multiplier while ⇧ is held, for slow, precise changes.
+    static let preciseMultiplier: CGFloat = 0.1
 
     /// The unrounded running value after the pointer moves `deltaX` points sideways.
     /// Kept unrounded so slow movements still add up instead of rounding away.
-    static func advance(_ raw: CGFloat, deltaX: CGFloat, fast: Bool) -> CGFloat {
-        raw + deltaX * step * (fast ? fastMultiplier : 1)
+    static func advance(_ raw: CGFloat, deltaX: CGFloat, precise: Bool) -> CGFloat {
+        raw + deltaX * step * (precise ? preciseMultiplier : 1)
     }
 
-    /// The value to show and store: whole points, never below `minimum`.
-    static func value(fromRaw raw: CGFloat, minimum: CGFloat?) -> CGFloat {
-        max(raw.rounded(), minimum ?? -.infinity)
+    /// The value to show and store: whole points, or tenths while precise,
+    /// never below `minimum`.
+    static func value(fromRaw raw: CGFloat, minimum: CGFloat?, precise: Bool = false) -> CGFloat {
+        let rounded = precise ? (raw * 10).rounded() / 10 : raw.rounded()
+        return max(rounded, minimum ?? -.infinity)
+    }
+}
+
+extension View {
+    /// Dragging sideways anywhere on this view with the middle mouse button changes
+    /// `value`: right raises it, left lowers it. Hold ⇧ to change it slowly, by tenths.
+    /// Changes are reported live through the callbacks, so the owner can record the
+    /// whole scrub as one undo step.
+    func scrubbable(
+        value: CGFloat,
+        minimum: CGFloat? = nil,
+        onBegan: @escaping () -> Void,
+        onChanged: @escaping (CGFloat) -> Void,
+        onEnded: @escaping () -> Void
+    ) -> some View {
+        modifier(Scrubbable(value: value, minimum: minimum, onBegan: onBegan, onChanged: onChanged, onEnded: onEnded))
+    }
+}
+
+private struct Scrubbable: ViewModifier {
+    let value: CGFloat
+    let minimum: CGFloat?
+    let onBegan: () -> Void
+    let onChanged: (CGFloat) -> Void
+    let onEnded: () -> Void
+
+    @State private var rawValue: CGFloat = 0
+    @State private var lastTranslation: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content.background {
+            PointerEventReader(
+                dragCursor: .resizeLeftRight,
+                onDragBegan: {
+                    rawValue = value
+                    lastTranslation = 0
+                    onBegan()
+                },
+                onDragChanged: { translation in
+                    // Step from the last position, so pressing or releasing ⇧ mid-scrub doesn't jump.
+                    let precise = NSEvent.modifierFlags.contains(.shift)
+                    rawValue = Scrubbing.advance(rawValue, deltaX: translation.width - lastTranslation, precise: precise)
+                    lastTranslation = translation.width
+                    onChanged(Scrubbing.value(fromRaw: rawValue, minimum: minimum, precise: precise))
+                },
+                onDragEnded: onEnded
+            )
+        }
     }
 }
 
 /// A number field you can type into, or scrub by dragging sideways anywhere on
 /// its row with the middle mouse button. Right raises the value, left lowers it;
-/// hold ⇧ to move ten times faster.
+/// hold ⇧ to move slowly, by tenths.
 ///
 /// Typing goes through `value`. Scrubbing reports live changes through the
 /// scrub callbacks instead, so the owner can record the whole scrub as one undo step.
@@ -31,34 +81,21 @@ struct ScrubbableNumberField: View {
     /// The value, committed on Return or when focus leaves the field.
     @Binding var value: CGFloat
     var minimum: CGFloat? = nil
+    /// Off when a larger view around the field does the scrubbing.
+    var scrubs = true
     var onScrubBegan: () -> Void
     /// The new value, each time the pointer moves.
     var onScrubChanged: (CGFloat) -> Void
     var onScrubEnded: () -> Void
 
-    @State private var rawValue: CGFloat = 0
-    @State private var lastTranslation: CGFloat = 0
-
     var body: some View {
-        TextField(label, value: clampedValue, format: .number.precision(.fractionLength(0...2)))
-            .background {
-                PointerEventReader(
-                    dragCursor: .resizeLeftRight,
-                    onDragBegan: {
-                        rawValue = value
-                        lastTranslation = 0
-                        onScrubBegan()
-                    },
-                    onDragChanged: { translation in
-                        // Step from the last position, so pressing or releasing ⇧ mid-scrub doesn't jump.
-                        let fast = NSEvent.modifierFlags.contains(.shift)
-                        rawValue = Scrubbing.advance(rawValue, deltaX: translation.width - lastTranslation, fast: fast)
-                        lastTranslation = translation.width
-                        onScrubChanged(Scrubbing.value(fromRaw: rawValue, minimum: minimum))
-                    },
-                    onDragEnded: onScrubEnded
-                )
-            }
+        let field = TextField(label, value: clampedValue, format: .number.precision(.fractionLength(0...2)))
+        if scrubs {
+            field.scrubbable(value: value, minimum: minimum, onBegan: onScrubBegan,
+                             onChanged: onScrubChanged, onEnded: onScrubEnded)
+        } else {
+            field
+        }
     }
 
     private var clampedValue: Binding<Double> {

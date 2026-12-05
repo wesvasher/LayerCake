@@ -170,7 +170,8 @@ struct SizeSection: View {
     }
 }
 
-/// A rounded box holding a label and a number you can type, or scrub with the middle button.
+/// A rounded box holding a label and a number you can type, or change by dragging
+/// sideways anywhere on the box with the middle button (⇧ for slow, precise changes).
 struct NumberBox: View {
     var label: String
     var systemImage: String? = nil
@@ -189,7 +190,7 @@ struct NumberBox: View {
                 Text(label).foregroundStyle(.secondary)
             }
             ScrubbableNumberField(
-                label: label, value: $value, minimum: minimum,
+                label: label, value: $value, minimum: minimum, scrubs: false,
                 onScrubBegan: onScrubBegan, onScrubChanged: onScrubChanged, onScrubEnded: onScrubEnded
             )
             .textFieldStyle(.plain)
@@ -202,6 +203,10 @@ struct NumberBox: View {
             }
         }
         .inspectorBox()
+        // The whole box scrubs, label included, not just the number.
+        .contentShape(Rectangle())
+        .scrubbable(value: value, minimum: minimum, onBegan: onScrubBegan,
+                    onChanged: onScrubChanged, onEnded: onScrubEnded)
     }
 }
 
