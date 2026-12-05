@@ -35,12 +35,11 @@ struct LayersSidebar: View {
     }
 }
 
-/// An endless canvas. Middle-drag or scroll to pan; there are no edges.
+/// An endless canvas. Middle-drag or a trackpad scroll pans; the mouse wheel or a pinch zooms.
 struct CanvasView: View {
     @Bindable var document: DesignDocument
 
-    /// How far the content is shifted from its home position.
-    @State private var pan: CGSize = .zero
+    @State private var viewport = CanvasViewport()
     /// The pan when the current middle-button drag began.
     @State private var panStart: CGSize?
 
@@ -53,20 +52,32 @@ struct CanvasView: View {
             .overlay(alignment: .topLeading) {
                 artboards
                     .fixedSize()
-                    .offset(pan)
+                    .scaleEffect(viewport.zoom, anchor: .topLeading)
+                    .offset(viewport.pan)
             }
             .clipped()
             // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
             .contentShape(Rectangle())
+            .overlay(alignment: .bottomTrailing) {
+                Text(viewport.zoom, format: .percent.precision(.fractionLength(0)))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(10)
+                    .allowsHitTesting(false)
+            }
             .background {
                 CanvasEventReader(
-                    onDragBegan: { panStart = pan },
+                    onDragBegan: { panStart = viewport.pan },
                     onDragChanged: { translation in
-                        if let panStart { pan = CanvasPan.dragged(from: panStart, by: translation) }
+                        if let panStart { viewport = viewport.dragged(from: panStart, by: translation) }
                     },
                     onDragEnded: { panStart = nil },
-                    onScroll: { dx, dy, precise in
-                        pan = CanvasPan.scrolled(pan, deltaX: dx, deltaY: dy, precise: precise)
+                    onScroll: { scroll in viewport = viewport.scrolled(scroll) },
+                    onMagnify: { magnification, location in
+                        viewport = viewport.zoomed(by: 1 + magnification, around: location)
                     }
                 )
             }
@@ -79,7 +90,7 @@ struct CanvasView: View {
                     Text(artboard.name)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    ArtboardView(artboard: artboard, document: document)
+                    ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom)
                 }
             }
         }
@@ -90,10 +101,18 @@ struct CanvasView: View {
 struct ArtboardView: View {
     let artboard: Artboard
     let document: DesignDocument
+    /// The canvas magnification, so pointer movement can be turned into artboard points.
+    let zoom: CGFloat
     @Environment(\.undoManager) private var undoManager
 
     /// The layer as it was when the current drag began.
     @State private var dragOrigin: Layer?
+    /// How far the pointer has moved in the current drag, in screen points.
+    @State private var dragTranslation: CGSize = .zero
+    /// Lines the dragged layer has snapped to (⌘-drag).
+    @State private var guides: [SnapGuide] = []
+    /// Gaps around the dragged layer (⌘⇧-drag).
+    @State private var distances: [DistanceMeasurement] = []
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -103,7 +122,8 @@ struct ArtboardView: View {
                     .frame(width: layer.frame.width, height: layer.frame.height)
                     .overlay {
                         if layer.id == document.selectedLayerID {
-                            Rectangle().stroke(Color.accentColor, lineWidth: 1.5)
+                            // Divide by zoom so the outline stays the same thickness on screen.
+                            Rectangle().stroke(Color.accentColor, lineWidth: 1.5 / zoom)
                         }
                     }
                     .contentShape(Rectangle())
@@ -111,15 +131,21 @@ struct ArtboardView: View {
                     .onTapGesture { document.selectedLayerID = layer.id }
                     .gesture(moveGesture(for: layer))
             }
+            DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
         }
         .frame(width: artboard.size.width, height: artboard.size.height)
         .clipped()
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
         .contentShape(Rectangle())
         .onTapGesture { document.selectedLayerID = nil }
+        // Pressing or releasing ⌘ or ⇧ mid-drag takes effect without waiting for the mouse to move.
+        .onModifierKeysChanged(mask: [.command, .shift]) { _, _ in
+            if dragOrigin != nil { applyDrag() }
+        }
     }
 
     /// Drags a layer, updating it live and recording a single undo step on release.
+    /// Hold ⌘ to snap, and ⌘⇧ to also see the distances around it.
     private func moveGesture(for layer: Layer) -> some Gesture {
         // Global space: the layer moves under the pointer, so its local space would shift mid-drag.
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
@@ -128,20 +154,44 @@ struct ArtboardView: View {
                     dragOrigin = layer
                     document.selectedLayerID = layer.id
                 }
-                guard let start = dragOrigin else { return }
-                document.updateLayerLive(layer.id) {
-                    $0.frame.origin = CGPoint(
-                        x: (start.frame.minX + value.translation.width).rounded(),
-                        y: (start.frame.minY + value.translation.height).rounded()
-                    )
-                }
+                dragTranslation = value.translation
+                applyDrag()
             }
             .onEnded { _ in
                 if let start = dragOrigin {
                     document.commitLiveEdit(from: start, actionName: "Move Layer", undoManager: undoManager)
                 }
                 dragOrigin = nil
+                guides = []
+                distances = []
             }
+    }
+
+    /// Moves the dragged layer to follow the pointer, snapping and measuring
+    /// according to the modifier keys held right now.
+    private func applyDrag() {
+        guard let start = dragOrigin else { return }
+        let flags = NSEvent.modifierFlags
+        let snapping = flags.contains(.command)
+        let measuring = snapping && flags.contains(.shift)
+
+        var frame = start.frame
+        frame.origin = CGPoint(
+            x: (start.frame.minX + dragTranslation.width / zoom).rounded(),
+            y: (start.frame.minY + dragTranslation.height / zoom).rounded()
+        )
+        if snapping {
+            let snapped = Snapping.snap(
+                frame, moving: start.id, in: artboard, threshold: Snapping.screenThreshold / zoom
+            )
+            frame = snapped.frame
+            guides = snapped.guides
+        } else {
+            guides = []
+        }
+        distances = measuring ? Snapping.distances(from: frame, moving: start.id, in: artboard) : []
+
+        document.updateLayerLive(start.id) { $0.frame.origin = frame.origin }
     }
 
     @ViewBuilder
@@ -150,6 +200,64 @@ struct ArtboardView: View {
         case .rectangle: Rectangle().fill(layer.fill)
         case .ellipse: Ellipse().fill(layer.fill)
         }
+    }
+}
+
+/// Snap guides and distance labels drawn over an artboard while a layer is dragged.
+/// Lines and labels are scaled against the zoom so they look the same at every zoom level.
+struct DragOverlay: View {
+    let size: CGSize
+    let zoom: CGFloat
+    let guides: [SnapGuide]
+    let distances: [DistanceMeasurement]
+
+    private let guideColor = Color.pink
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Path { path in
+                for guide in guides {
+                    switch guide.orientation {
+                    case .vertical:
+                        path.move(to: CGPoint(x: guide.position, y: 0))
+                        path.addLine(to: CGPoint(x: guide.position, y: size.height))
+                    case .horizontal:
+                        path.move(to: CGPoint(x: 0, y: guide.position))
+                        path.addLine(to: CGPoint(x: size.width, y: guide.position))
+                    }
+                }
+            }
+            .stroke(guideColor, lineWidth: 1 / zoom)
+
+            Path { path in
+                let tick = 4 / zoom
+                for distance in distances {
+                    path.move(to: distance.from)
+                    path.addLine(to: distance.to)
+                    // Short end caps across the line, so it reads as a measurement.
+                    let across = distance.from.x == distance.to.x ? CGSize(width: tick, height: 0) : CGSize(width: 0, height: tick)
+                    for end in [distance.from, distance.to] {
+                        path.move(to: CGPoint(x: end.x - across.width, y: end.y - across.height))
+                        path.addLine(to: CGPoint(x: end.x + across.width, y: end.y + across.height))
+                    }
+                }
+            }
+            .stroke(guideColor, lineWidth: 1 / zoom)
+
+            ForEach(distances, id: \.self) { distance in
+                Text(distance.length, format: .number.precision(.fractionLength(0...1)))
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(guideColor, in: RoundedRectangle(cornerRadius: 3))
+                    .fixedSize()
+                    .scaleEffect(1 / zoom)
+                    .position(x: (distance.from.x + distance.to.x) / 2, y: (distance.from.y + distance.to.y) / 2)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .allowsHitTesting(false)
     }
 }
 
