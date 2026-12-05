@@ -35,24 +35,55 @@ struct LayersSidebar: View {
     }
 }
 
+/// An endless canvas. Middle-drag or scroll to pan; there are no edges.
 struct CanvasView: View {
     @Bindable var document: DesignDocument
 
+    /// How far the content is shifted from its home position.
+    @State private var pan: CGSize = .zero
+    /// The pan when the current middle-button drag began.
+    @State private var panStart: CGSize?
+
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
-            VStack(alignment: .leading, spacing: 40) {
-                ForEach(document.artboards) { artboard in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(artboard.name)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        ArtboardView(artboard: artboard, document: document)
+        Color(nsColor: .underPageBackgroundColor)
+            .contentShape(Rectangle())
+            .onTapGesture { document.selectedLayerID = nil }
+            // An overlay doesn't take part in layout, so artboards can sit
+            // anywhere, including off screen, without resizing the canvas.
+            .overlay(alignment: .topLeading) {
+                artboards
+                    .fixedSize()
+                    .offset(pan)
+            }
+            .clipped()
+            // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
+            .contentShape(Rectangle())
+            .background {
+                CanvasEventReader(
+                    onDragBegan: { panStart = pan },
+                    onDragChanged: { translation in
+                        if let panStart { pan = CanvasPan.dragged(from: panStart, by: translation) }
+                    },
+                    onDragEnded: { panStart = nil },
+                    onScroll: { dx, dy, precise in
+                        pan = CanvasPan.scrolled(pan, deltaX: dx, deltaY: dy, precise: precise)
                     }
+                )
+            }
+    }
+
+    private var artboards: some View {
+        VStack(alignment: .leading, spacing: 40) {
+            ForEach(document.artboards) { artboard in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(artboard.name)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ArtboardView(artboard: artboard, document: document)
                 }
             }
-            .padding(60)
         }
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .padding(60)
     }
 }
 

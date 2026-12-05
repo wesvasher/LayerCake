@@ -86,3 +86,25 @@ struct LayerCakeTests {
         #expect(!undo.canUndo)
     }
 }
+
+struct CanvasPanTests {
+    @Test func draggingMovesContentWithThePointer() {
+        let pan = CanvasPan.dragged(from: CGSize(width: 100, height: -20), by: CGSize(width: 40, height: 30))
+        #expect(pan == CGSize(width: 140, height: 10))
+    }
+
+    @Test func panHasNoLimits() {
+        let pan = CanvasPan.dragged(from: .zero, by: CGSize(width: -50_000, height: 80_000))
+        #expect(pan == CGSize(width: -50_000, height: 80_000))
+    }
+
+    @Test func preciseScrollMovesByPoints() {
+        let pan = CanvasPan.scrolled(.zero, deltaX: 3, deltaY: -7, precise: true)
+        #expect(pan == CGSize(width: 3, height: -7))
+    }
+
+    @Test func lineScrollMovesByLines() {
+        let pan = CanvasPan.scrolled(CGSize(width: 10, height: 10), deltaX: 0, deltaY: -2, precise: false)
+        #expect(pan == CGSize(width: 10, height: 10 - 2 * CanvasPan.pointsPerLine))
+    }
+}
