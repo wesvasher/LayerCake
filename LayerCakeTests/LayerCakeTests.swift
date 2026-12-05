@@ -302,3 +302,182 @@ struct ArtboardSelectionTests {
         #expect(document.layer(withID: layerID)?.name == "Kept")
     }
 }
+
+struct ResizingTests {
+    let frame = CGRect(x: 100, y: 100, width: 200, height: 100)
+
+    func resize(_ x: Int, _ y: Int, _ dx: CGFloat, _ dy: CGFloat,
+                keepAspect: Bool = false, fromCenter: Bool = false) -> CGRect {
+        Resizing.resize(frame, handle: ResizeHandle(x: x, y: y), by: CGSize(width: dx, height: dy),
+                        keepAspect: keepAspect, fromCenter: fromCenter)
+    }
+
+    @Test func sideHandleChangesOnlyItsDimension() {
+        #expect(resize(1, 0, 30, 50) == CGRect(x: 100, y: 100, width: 230, height: 100))
+        #expect(resize(0, -1, 40, -20) == CGRect(x: 100, y: 80, width: 200, height: 120))
+    }
+
+    @Test func cornerHandleKeepsTheOppositeCornerStill() {
+        #expect(resize(-1, -1, 20, 10) == CGRect(x: 120, y: 110, width: 180, height: 90))
+    }
+
+    @Test func sizeNeverGoesBelowOne() {
+        #expect(resize(1, 0, -500, 0) == CGRect(x: 100, y: 100, width: 1, height: 100))
+        #expect(resize(-1, 0, 500, 0) == CGRect(x: 299, y: 100, width: 1, height: 100))
+    }
+
+    @Test func shiftKeepsProportionsFollowingTheBiggerMove() {
+        #expect(resize(1, 1, 100, 10, keepAspect: true) == CGRect(x: 100, y: 100, width: 300, height: 150))
+    }
+
+    @Test func shiftOnASideHandleScalesAboutTheOtherCenter() {
+        #expect(resize(1, 0, 100, 0, keepAspect: true) == CGRect(x: 100, y: 75, width: 300, height: 150))
+    }
+
+    @Test func optionResizesFromTheCenter() {
+        #expect(resize(1, 0, 10, 0, fromCenter: true) == CGRect(x: 90, y: 100, width: 220, height: 100))
+    }
+
+    @Test func handlesSitOnTheCornersAndSides() {
+        #expect(ResizeHandle(x: -1, y: -1).point(on: frame) == CGPoint(x: 100, y: 100))
+        #expect(ResizeHandle(x: 0, y: 1).point(on: frame) == CGPoint(x: 200, y: 200))
+        #expect(ResizeHandle(x: 1, y: 0).point(on: frame) == CGPoint(x: 300, y: 150))
+    }
+
+    /// An 800×600 artboard with another layer spanning x 500–700 and y 300–500.
+    let other = Layer(name: "Other", kind: .rectangle, frame: CGRect(x: 500, y: 300, width: 200, height: 200), fill: .blue)
+    let moving = Layer(name: "Box", kind: .rectangle, frame: .zero, fill: .red)
+    var artboard: Artboard {
+        Artboard(name: "A", size: CGSize(width: 800, height: 600), layers: [moving, other])
+    }
+
+    @Test func resizedRightEdgeSnapsToAnotherLayersEdge() {
+        let result = Snapping.snapResize(CGRect(x: 100, y: 100, width: 397, height: 100),
+                                         handle: ResizeHandle(x: 1, y: 0), moving: moving.id,
+                                         in: artboard, threshold: 8)
+        #expect(result.frame == CGRect(x: 100, y: 100, width: 400, height: 100))
+        #expect(result.guides == [SnapGuide(orientation: .vertical, position: 500)])
+    }
+
+    @Test func resizedLeftEdgeSnapsToTheArtboardEdgeAndKeepsTheRightEdge() {
+        let result = Snapping.snapResize(CGRect(x: 5, y: 100, width: 200, height: 100),
+                                         handle: ResizeHandle(x: -1, y: 0), moving: moving.id,
+                                         in: artboard, threshold: 8)
+        #expect(result.frame == CGRect(x: 0, y: 100, width: 205, height: 100))
+    }
+
+    @Test func edgesTheHandleDoesNotMoveNeverSnap() {
+        // The top edge is 3 from the artboard's top, but a right handle only moves the right edge.
+        let frame = CGRect(x: 100, y: 3, width: 150, height: 100)
+        let result = Snapping.snapResize(frame, handle: ResizeHandle(x: 1, y: 0), moving: moving.id,
+                                         in: artboard, threshold: 8)
+        #expect(result.frame == frame)
+    }
+}
+
+struct ScrubbingTests {
+    @Test func rightRaisesAndLeftLowers() {
+        #expect(Scrubbing.advance(100, deltaX: 12, fast: false) == 112)
+        #expect(Scrubbing.advance(100, deltaX: -12, fast: false) == 88)
+    }
+
+    @Test func shiftMovesTenTimesFaster() {
+        #expect(Scrubbing.advance(100, deltaX: 3, fast: true) == 130)
+    }
+
+    @Test func slowMovementsAddUpInsteadOfRoundingAway() {
+        var raw: CGFloat = 50
+        for _ in 0..<4 { raw = Scrubbing.advance(raw, deltaX: 0.3, fast: false) }
+        #expect(Scrubbing.value(fromRaw: raw, minimum: nil) == 51)
+    }
+
+    @Test func valueStaysAtOrAboveTheMinimum() {
+        #expect(Scrubbing.value(fromRaw: -40, minimum: 1) == 1)
+        #expect(Scrubbing.value(fromRaw: -40, minimum: nil) == -40)
+    }
+}
+
+@MainActor
+struct ArtboardLiveEditTests {
+    @Test func liveFrameEditsCommitAsOneUndoStep() {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let original = document.artboards[0]
+
+        for width in stride(from: 810, through: 900, by: 10) {
+            document.updateArtboardLive(original.id) { $0.size.width = CGFloat(width) }
+        }
+        #expect(!undo.canUndo)
+
+        undo.beginUndoGrouping()
+        document.commitLiveEdit(from: original, actionName: "Resize Frame", undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(document.artboards[0].size.width == 900)
+
+        undo.undo()
+        #expect(document.artboards[0] == original)
+        #expect(!undo.canUndo)
+    }
+
+    @Test func liveFrameEditsLeaveLayersAlone() {
+        let document = DesignDocument()
+        let id = document.artboards[0].id
+        let layers = document.artboards[0].layers
+        document.updateArtboardLive(id) { $0.layers = [] }
+        #expect(document.artboards[0].layers == layers)
+    }
+}
+
+@MainActor
+struct FrameResizeTests {
+    @Test func reframingFromTheTopLeftKeepsShapesStillOnTheCanvas() {
+        let artboard = Artboard.sample
+        let layer = artboard.layers[0]
+        let canvasBefore = CGPoint(x: artboard.origin.x + layer.frame.minX, y: artboard.origin.y + layer.frame.minY)
+
+        // Drag the top-left corner 30 right and 20 down.
+        let rect = Resizing.resize(artboard.canvasFrame, handle: ResizeHandle(x: -1, y: -1), by: CGSize(width: 30, height: 20))
+        let result = artboard.reframed(to: rect)
+
+        #expect(result.origin == CGPoint(x: artboard.origin.x + 30, y: artboard.origin.y + 20))
+        #expect(result.size == CGSize(width: 770, height: 580))
+        let moved = result.layers[0]
+        #expect(CGPoint(x: result.origin.x + moved.frame.minX, y: result.origin.y + moved.frame.minY) == canvasBefore)
+        #expect(moved.frame.size == layer.frame.size)
+    }
+
+    @Test func reframingFromTheBottomRightLeavesShapesAlone() {
+        let artboard = Artboard.sample
+        let rect = Resizing.resize(artboard.canvasFrame, handle: ResizeHandle(x: 1, y: 1), by: CGSize(width: 100, height: 50))
+        let result = artboard.reframed(to: rect)
+        #expect(result.origin == artboard.origin)
+        #expect(result.size == CGSize(width: 900, height: 650))
+        #expect(result.layers == artboard.layers)
+    }
+
+    @Test func frameResizeUndoesInOneStepIncludingShapes() {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let original = document.artboards[0]
+
+        for step in 1...5 {
+            let rect = Resizing.resize(original.canvasFrame, handle: ResizeHandle(x: -1, y: -1),
+                                       by: CGSize(width: CGFloat(step * 10), height: 0))
+            document.reframeArtboardLive(original.id, to: rect)
+        }
+        #expect(!undo.canUndo)
+
+        undo.beginUndoGrouping()
+        document.commitReframe(from: original, actionName: "Resize Frame", undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(document.artboards[0].size.width == 750)
+
+        undo.undo()
+        #expect(document.artboards[0] == original)
+        undo.redo()
+        #expect(document.artboards[0].size.width == 750)
+        #expect(document.artboards[0].layers[0].frame.minX == original.layers[0].frame.minX - 50)
+    }
+}

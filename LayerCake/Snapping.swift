@@ -39,11 +39,7 @@ enum Snapping {
         in artboard: Artboard,
         threshold: CGFloat
     ) -> (frame: CGRect, guides: [SnapGuide]) {
-        let others = artboard.layers.filter { $0.id != moving }
-        let xTargets: [CGFloat] = [0, artboard.size.width / 2, artboard.size.width]
-            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minX, layer.frame.midX, layer.frame.maxX] }
-        let yTargets: [CGFloat] = [0, artboard.size.height / 2, artboard.size.height]
-            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minY, layer.frame.midY, layer.frame.maxY] }
+        let (xTargets, yTargets) = targets(moving: moving, in: artboard)
 
         var result = frame
         var guides: [SnapGuide] = []
@@ -56,6 +52,55 @@ enum Snapping {
             guides.append(SnapGuide(orientation: .horizontal, position: target))
         }
         return (result, guides)
+    }
+
+    /// Snaps only the sides `handle` is moving, so resizing a shape can line its edge up
+    /// with the same lines a move snaps to. The opposite sides stay where they are.
+    static func snapResize(
+        _ frame: CGRect,
+        handle: ResizeHandle,
+        moving: Layer.ID,
+        in artboard: Artboard,
+        threshold: CGFloat
+    ) -> (frame: CGRect, guides: [SnapGuide]) {
+        let (xTargets, yTargets) = targets(moving: moving, in: artboard)
+        var result = frame
+        var guides: [SnapGuide] = []
+
+        if handle.x != 0 {
+            let edge = handle.x > 0 ? frame.maxX : frame.minX
+            if let (shift, target) = nearest([edge], to: xTargets, within: threshold) {
+                let width = frame.width + shift * CGFloat(handle.x)
+                if width >= Resizing.minimumSize {
+                    if handle.x < 0 { result.origin.x += shift }
+                    result.size.width = width
+                    guides.append(SnapGuide(orientation: .vertical, position: target))
+                }
+            }
+        }
+        if handle.y != 0 {
+            let edge = handle.y > 0 ? frame.maxY : frame.minY
+            if let (shift, target) = nearest([edge], to: yTargets, within: threshold) {
+                let height = frame.height + shift * CGFloat(handle.y)
+                if height >= Resizing.minimumSize {
+                    if handle.y < 0 { result.origin.y += shift }
+                    result.size.height = height
+                    guides.append(SnapGuide(orientation: .horizontal, position: target))
+                }
+            }
+        }
+        return (result, guides)
+    }
+
+    /// The lines a layer can snap to: the artboard's edges and center lines,
+    /// and the edges and center lines of every other layer.
+    private static func targets(moving: Layer.ID, in artboard: Artboard) -> (x: [CGFloat], y: [CGFloat]) {
+        let others = artboard.layers.filter { $0.id != moving }
+        let x: [CGFloat] = [0, artboard.size.width / 2, artboard.size.width]
+            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minX, layer.frame.midX, layer.frame.maxX] }
+        let y: [CGFloat] = [0, artboard.size.height / 2, artboard.size.height]
+            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minY, layer.frame.midY, layer.frame.maxY] }
+        return (x, y)
     }
 
     /// The smallest shift that puts one of `lines` on one of `targets`, if any is within `threshold`.

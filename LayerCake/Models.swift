@@ -17,9 +17,29 @@ struct Layer: Identifiable, Hashable {
 struct Artboard: Identifiable, Hashable {
     let id = UUID()
     var name: String
+    /// The top-left corner's position on the canvas.
+    var origin: CGPoint = .zero
     var size: CGSize
     var background: Color = .white
     var layers: [Layer]
+
+    /// The artboard's rectangle on the canvas.
+    var canvasFrame: CGRect { CGRect(origin: origin, size: size) }
+
+    /// This artboard moved and resized to `rect` on the canvas, with its layers
+    /// staying where they are on the canvas. Layer positions are relative to the
+    /// artboard's top-left corner, so moving that corner shifts them the other way.
+    func reframed(to rect: CGRect) -> Artboard {
+        var result = self
+        let shift = CGSize(width: origin.x - rect.minX, height: origin.y - rect.minY)
+        result.origin = rect.origin
+        result.size = rect.size
+        for i in result.layers.indices {
+            result.layers[i].frame.origin.x += shift.width
+            result.layers[i].frame.origin.y += shift.height
+        }
+        return result
+    }
 }
 
 /// What's selected: one layer or one whole artboard.
@@ -129,6 +149,41 @@ final class DesignDocument {
         registerUndo(restoring: old, actionName: actionName, undoManager: undoManager)
     }
 
+    /// Changes an artboard's own settings without recording undo, for live feedback
+    /// during a drag. Follow with `commitLiveEdit(from:actionName:undoManager:)`.
+    func updateArtboardLive(_ id: Artboard.ID, _ change: (inout Artboard) -> Void) {
+        guard let a = artboards.firstIndex(where: { $0.id == id }) else { return }
+        var new = artboards[a]
+        change(&new)
+        new.layers = artboards[a].layers
+        artboards[a] = new
+    }
+
+    /// Records one undo step that returns the artboard's own settings to `original`,
+    /// covering every live edit since it was captured.
+    func commitLiveEdit(from original: Artboard, actionName: String, undoManager: UndoManager?) {
+        guard var current = artboard(withID: original.id) else { return }
+        current.layers = original.layers
+        guard current != original else { return }
+        lastCoalesceKey = nil
+        registerUndo(restoring: original, actionName: actionName, undoManager: undoManager)
+    }
+
+    /// Moves and resizes an artboard on the canvas without recording undo, for live
+    /// feedback while a corner handle is dragged. Its layers stay put on the canvas.
+    /// Follow with `commitReframe(from:actionName:undoManager:)`.
+    func reframeArtboardLive(_ id: Artboard.ID, to rect: CGRect) {
+        guard let a = artboards.firstIndex(where: { $0.id == id }) else { return }
+        artboards[a] = artboards[a].reframed(to: rect)
+    }
+
+    /// Records one undo step that returns the artboard, layers included, to `original`.
+    func commitReframe(from original: Artboard, actionName: String, undoManager: UndoManager?) {
+        guard let current = artboard(withID: original.id), current != original else { return }
+        lastCoalesceKey = nil
+        registerUndo(restoringWhole: original, actionName: actionName, undoManager: undoManager)
+    }
+
     /// Whether an edit with `key` at `now` belongs to the same run as the previous
     /// edit, so it shares that edit's undo step. Also starts tracking a new run.
     private func continuesRun(_ key: String?, at now: Date) -> Bool {
@@ -186,6 +241,22 @@ final class DesignDocument {
         undoManager.setActionName(actionName)
     }
 
+    /// Restores an artboard completely, layers included. Only for edits that change
+    /// the layers too, such as resizing from the top or left, which shifts them.
+    private func registerUndo(restoringWhole artboard: Artboard, actionName: String, undoManager: UndoManager?) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { document in
+            MainActor.assumeIsolated {
+                document.lastCoalesceKey = nil
+                guard let a = document.artboards.firstIndex(where: { $0.id == artboard.id }) else { return }
+                let current = document.artboards[a]
+                document.artboards[a] = artboard
+                document.registerUndo(restoringWhole: current, actionName: actionName, undoManager: undoManager)
+            }
+        }
+        undoManager.setActionName(actionName)
+    }
+
     private func indices(of id: Layer.ID) -> (Int, Int)? {
         for (a, artboard) in artboards.enumerated() {
             if let l = artboard.layers.firstIndex(where: { $0.id == id }) {
@@ -199,6 +270,7 @@ final class DesignDocument {
 extension Artboard {
     static let sample = Artboard(
         name: "Desktop",
+        origin: CGPoint(x: 60, y: 80),
         size: CGSize(width: 800, height: 600),
         layers: [
             Layer(name: "Background Card", kind: .rectangle,

@@ -42,6 +42,11 @@ struct CanvasView: View {
     @State private var viewport = CanvasViewport()
     /// The pan when the current middle-button drag began.
     @State private var panStart: CGSize?
+    /// The artboard whose label the pointer is over.
+    @State private var hoveredArtboardID: Artboard.ID?
+    /// The artboard as it was when the current corner-handle drag began.
+    @State private var frameResizeOrigin: Artboard?
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         Color(nsColor: .underPageBackgroundColor)
@@ -69,7 +74,7 @@ struct CanvasView: View {
                     .allowsHitTesting(false)
             }
             .background {
-                CanvasEventReader(
+                PointerEventReader(
                     onDragBegan: { panStart = viewport.pan },
                     onDragChanged: { translation in
                         if let panStart { viewport = viewport.dragged(from: panStart, by: translation) }
@@ -83,21 +88,100 @@ struct CanvasView: View {
             }
     }
 
+    /// Every artboard at its own position on the canvas, with its name above it.
     private var artboards: some View {
-        VStack(alignment: .leading, spacing: 40) {
+        ZStack(alignment: .topLeading) {
             ForEach(document.artboards) { artboard in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(artboard.name)
-                        .font(.caption)
-                        .foregroundStyle(document.selectedArtboardID == artboard.id ? Color.accentColor : .secondary)
-                        .contentShape(Rectangle())
-                        .onTapGesture { document.selectedArtboardID = artboard.id }
-                    ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom)
-                }
+                artboardWithLabel(artboard)
+                    .offset(x: artboard.origin.x, y: artboard.origin.y)
             }
         }
-        .padding(60)
     }
+
+    private func artboardWithLabel(_ artboard: Artboard) -> some View {
+        let isSelected = document.selectedArtboardID == artboard.id
+        let highlight: FrameHighlight = isSelected ? .selected : (hoveredArtboardID == artboard.id ? .hovered : .none)
+        return ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight)
+            .overlay(alignment: .topLeading) {
+                if isSelected { frameHandles(for: artboard) }
+            }
+            // An overlay, so the label sits above the frame without moving it.
+            .overlay(alignment: .topLeading) {
+                Text(artboard.name)
+                    .font(.system(size: 11))
+                    .foregroundStyle(highlight == .none ? Color.secondary : Color.frameLabelHighlight)
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside {
+                            hoveredArtboardID = artboard.id
+                        } else if hoveredArtboardID == artboard.id {
+                            hoveredArtboardID = nil
+                        }
+                    }
+                    .onTapGesture { document.selectedArtboardID = artboard.id }
+                    .alignmentGuide(.top) { $0[.bottom] + 6 }
+            }
+    }
+
+    /// Square handles on a selected frame's corners. Each stays 7 points on screen.
+    private func frameHandles(for artboard: Artboard) -> some View {
+        let corners = ResizeHandle.allCases.filter(\.isCorner)
+        let local = CGRect(origin: .zero, size: artboard.size)
+        return ZStack(alignment: .topLeading) {
+            ForEach(corners, id: \.self) { handle in
+                Rectangle()
+                    .fill(.white)
+                    .strokeBorder(Color.frameHighlight, lineWidth: 1 / viewport.zoom)
+                    .frame(width: 7 / viewport.zoom, height: 7 / viewport.zoom)
+                    // A slightly larger hit area than the visible square.
+                    .padding(3 / viewport.zoom)
+                    .contentShape(Rectangle())
+                    .pointerStyle(.frameResize(position: handle.pointerPosition))
+                    .position(handle.point(on: local))
+                    .gesture(frameResizeGesture(for: artboard, handle: handle))
+            }
+        }
+        .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
+    }
+
+    /// Drags a corner handle to resize a frame, recording a single undo step on release.
+    /// The frame's shapes stay where they are on the canvas. Hold ⇧ to keep
+    /// proportions, and ⌥ to resize from the center.
+    private func frameResizeGesture(for artboard: Artboard, handle: ResizeHandle) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { value in
+                if frameResizeOrigin?.id != artboard.id {
+                    frameResizeOrigin = artboard
+                }
+                guard let start = frameResizeOrigin else { return }
+                let flags = NSEvent.modifierFlags
+                let rect = Resizing.resize(
+                    start.canvasFrame,
+                    handle: handle,
+                    by: CGSize(width: value.translation.width / viewport.zoom,
+                               height: value.translation.height / viewport.zoom),
+                    keepAspect: flags.contains(.shift),
+                    fromCenter: flags.contains(.option)
+                )
+                document.reframeArtboardLive(start.id, to: rect)
+            }
+            .onEnded { _ in
+                if let start = frameResizeOrigin {
+                    document.commitReframe(from: start, actionName: "Resize Frame", undoManager: undoManager)
+                }
+                frameResizeOrigin = nil
+            }
+    }
+}
+
+/// How a frame's border is drawn.
+enum FrameHighlight {
+    case none
+    /// The pointer is over its label: a 2-point border.
+    case hovered
+    /// Selected: a 1-point border, with corner handles drawn separately.
+    case selected
 }
 
 struct ArtboardView: View {
@@ -105,10 +189,14 @@ struct ArtboardView: View {
     let document: DesignDocument
     /// The canvas magnification, so pointer movement can be turned into artboard points.
     let zoom: CGFloat
+    /// The blue border for a hovered label or a selected frame.
+    var highlight: FrameHighlight = .none
     @Environment(\.undoManager) private var undoManager
 
     /// The layer as it was when the current drag began.
     @State private var dragOrigin: Layer?
+    /// The handle being dragged, or nil when the drag moves the whole layer.
+    @State private var activeHandle: ResizeHandle?
     /// How far the pointer has moved in the current drag, in screen points.
     @State private var dragTranslation: CGSize = .zero
     /// Lines the dragged layer has snapped to (any drag without ⌘).
@@ -133,22 +221,29 @@ struct ArtboardView: View {
                     .onTapGesture { document.selectedLayerID = layer.id }
                     .gesture(moveGesture(for: layer))
             }
+            if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }) {
+                resizeHandles(for: selected)
+            }
             DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
         }
         .frame(width: artboard.size.width, height: artboard.size.height)
         .clipped()
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
         .overlay {
-            if document.selectedArtboardID == artboard.id {
-                // After the clip, so the whole border shows; divided by zoom to keep it the same on screen.
-                Rectangle().stroke(Color.accentColor, lineWidth: 1.5 / zoom)
+            if highlight != .none {
+                // Drawn just outside the frame's edge so it covers none of the content,
+                // and divided by zoom so it's the same on screen at any zoom.
+                let width = (highlight == .hovered ? 2 : 1) / zoom
+                Rectangle()
+                    .strokeBorder(Color.frameHighlight, lineWidth: width)
+                    .padding(-width)
                     .allowsHitTesting(false)
             }
         }
         .contentShape(Rectangle())
         .onTapGesture { document.selection = nil }
-        // Pressing or releasing ⌘ or ⇧ mid-drag takes effect without waiting for the mouse to move.
-        .onModifierKeysChanged(mask: [.command, .shift]) { _, _ in
+        // Pressing or releasing ⌘, ⇧ or ⌥ mid-drag takes effect without waiting for the mouse to move.
+        .onModifierKeysChanged(mask: [.command, .shift, .option]) { _, _ in
             if dragOrigin != nil { applyDrag() }
         }
     }
@@ -166,20 +261,60 @@ struct ArtboardView: View {
                 dragTranslation = value.translation
                 applyDrag()
             }
-            .onEnded { _ in
-                if let start = dragOrigin {
-                    document.commitLiveEdit(from: start, actionName: "Move Layer", undoManager: undoManager)
-                }
-                dragOrigin = nil
-                guides = []
-                distances = []
-            }
+            .onEnded { _ in endDrag() }
     }
 
-    /// Moves the dragged layer to follow the pointer, snapping and measuring
-    /// according to the modifier keys held right now.
+    /// The eight square handles around the selected layer. Each stays the same size on screen.
+    private func resizeHandles(for layer: Layer) -> some View {
+        ForEach(ResizeHandle.allCases, id: \.self) { handle in
+            Rectangle()
+                .fill(.white)
+                .stroke(Color.accentColor, lineWidth: 1 / zoom)
+                .frame(width: 8 / zoom, height: 8 / zoom)
+                // A slightly larger hit area than the visible square.
+                .padding(3 / zoom)
+                .contentShape(Rectangle())
+                .pointerStyle(.frameResize(position: handle.pointerPosition))
+                .position(handle.point(on: layer.frame))
+                .gesture(resizeGesture(for: layer, handle: handle))
+        }
+    }
+
+    /// Drags a handle to resize a layer, recording a single undo step on release.
+    /// Snaps the moving edges by default; hold ⌘ to resize freely, ⇧ to keep
+    /// proportions, and ⌥ to resize from the center.
+    private func resizeGesture(for layer: Layer, handle: ResizeHandle) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { value in
+                if dragOrigin?.id != layer.id || activeHandle != handle {
+                    dragOrigin = layer
+                    activeHandle = handle
+                }
+                dragTranslation = value.translation
+                applyDrag()
+            }
+            .onEnded { _ in endDrag() }
+    }
+
+    private func endDrag() {
+        if let start = dragOrigin {
+            let action = activeHandle == nil ? "Move Layer" : "Resize Layer"
+            document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
+        }
+        dragOrigin = nil
+        activeHandle = nil
+        guides = []
+        distances = []
+    }
+
+    /// Moves or resizes the dragged layer to follow the pointer, snapping and
+    /// measuring according to the modifier keys held right now.
     private func applyDrag() {
         guard let start = dragOrigin else { return }
+        if let activeHandle {
+            applyResize(start, handle: activeHandle)
+            return
+        }
         let flags = NSEvent.modifierFlags
         let snapping = !flags.contains(.command)
         let measuring = flags.contains(.shift)
@@ -203,11 +338,68 @@ struct ArtboardView: View {
         document.updateLayerLive(start.id) { $0.frame.origin = frame.origin }
     }
 
+    private func applyResize(_ start: Layer, handle: ResizeHandle) {
+        let flags = NSEvent.modifierFlags
+        let keepAspect = flags.contains(.shift)
+        let fromCenter = flags.contains(.option)
+        // Snapping one edge can't also keep proportions or a fixed center, so it only applies to plain resizes.
+        let snapping = !flags.contains(.command) && !keepAspect && !fromCenter
+
+        var frame = Resizing.resize(
+            start.frame,
+            handle: handle,
+            by: CGSize(width: dragTranslation.width / zoom, height: dragTranslation.height / zoom),
+            keepAspect: keepAspect,
+            fromCenter: fromCenter
+        )
+        if snapping {
+            let snapped = Snapping.snapResize(
+                frame, handle: handle, moving: start.id, in: artboard, threshold: Snapping.screenThreshold / zoom
+            )
+            frame = snapped.frame
+            guides = snapped.guides
+        } else {
+            guides = []
+        }
+        distances = []
+
+        document.updateLayerLive(start.id) { $0.frame = frame }
+    }
+
     @ViewBuilder
     private func shape(for layer: Layer) -> some View {
         switch layer.kind {
         case .rectangle: Rectangle().fill(layer.fill)
         case .ellipse: Ellipse().fill(layer.fill)
+        }
+    }
+}
+
+extension Color {
+    /// The border around a hovered or selected frame.
+    static let frameHighlight = Color(red: 13 / 255, green: 140 / 255, blue: 233 / 255)
+    /// A hovered or selected frame's label. The light-mode blue reads well on a light
+    /// canvas but is too dim on the dark one, so dark mode uses a brighter blue.
+    static let frameLabelHighlight = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 63 / 255, green: 163 / 255, blue: 242 / 255, alpha: 1)
+            : NSColor(srgbRed: 10 / 255, green: 109 / 255, blue: 194 / 255, alpha: 1)
+    })
+}
+
+extension ResizeHandle {
+    /// The resize pointer that matches this handle's position.
+    var pointerPosition: FrameResizePosition {
+        switch (x, y) {
+        case (-1, -1): .topLeading
+        case (0, -1): .top
+        case (1, -1): .topTrailing
+        case (-1, 0): .leading
+        case (1, 0): .trailing
+        case (-1, 1): .bottomLeading
+        case (0, 1): .bottom
+        default: .bottomTrailing
         }
     }
 }
@@ -274,6 +466,10 @@ struct InspectorView: View {
     let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
 
+    /// The layer or artboard as it was when the current middle-button scrub began.
+    @State private var scrubOriginLayer: Layer?
+    @State private var scrubOriginArtboard: Artboard?
+
     var body: some View {
         Form {
             if let layer = document.selectedLayer {
@@ -298,10 +494,10 @@ struct InspectorView: View {
             ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
         }
         Section("Position and Size") {
-            numberField("X", binding(layer, \.frame.origin.x, action: "Move Layer"))
-            numberField("Y", binding(layer, \.frame.origin.y, action: "Move Layer"))
-            numberField("W", binding(layer, \.frame.size.width, action: "Resize Layer"), minimum: 1)
-            numberField("H", binding(layer, \.frame.size.height, action: "Resize Layer"), minimum: 1)
+            numberField("X", layer, \.frame.origin.x, action: "Move Layer")
+            numberField("Y", layer, \.frame.origin.y, action: "Move Layer")
+            numberField("W", layer, \.frame.size.width, action: "Resize Layer", minimum: 1)
+            numberField("H", layer, \.frame.size.height, action: "Resize Layer", minimum: 1)
         }
     }
 
@@ -312,8 +508,8 @@ struct InspectorView: View {
             ColorPicker("Background", selection: binding(artboard, \.background, action: "Change Background", coalesce: true))
         }
         Section("Size") {
-            numberField("W", binding(artboard, \.size.width, action: "Resize Frame"), minimum: 1)
-            numberField("H", binding(artboard, \.size.height, action: "Resize Frame"), minimum: 1)
+            numberField("W", artboard, \.size.width, action: "Resize Frame", minimum: 1)
+            numberField("H", artboard, \.size.height, action: "Resize Frame", minimum: 1)
         }
     }
 
@@ -356,13 +552,52 @@ struct InspectorView: View {
         )
     }
 
-    /// A numeric field that commits on Return or when focus leaves it.
-    private func numberField(_ label: String, _ value: Binding<CGFloat>, minimum: CGFloat? = nil) -> some View {
-        let clamped = Binding<Double>(
-            get: { Double(value.wrappedValue) },
-            set: { value.wrappedValue = max(CGFloat($0), minimum ?? -.infinity) }
+    /// A number field for a layer. Typing is undone per commit; a middle-button scrub is undone in one step.
+    private func numberField(
+        _ label: String,
+        _ layer: Layer,
+        _ keyPath: WritableKeyPath<Layer, CGFloat>,
+        action: String,
+        minimum: CGFloat? = nil
+    ) -> some View {
+        let id = layer.id
+        return ScrubbableNumberField(
+            label: label,
+            value: binding(layer, keyPath, action: action),
+            minimum: minimum,
+            onScrubBegan: { scrubOriginLayer = document.layer(withID: id) },
+            onScrubChanged: { newValue in document.updateLayerLive(id) { $0[keyPath: keyPath] = newValue } },
+            onScrubEnded: {
+                if let original = scrubOriginLayer {
+                    document.commitLiveEdit(from: original, actionName: action, undoManager: undoManager)
+                }
+                scrubOriginLayer = nil
+            }
         )
-        return TextField(label, value: clamped, format: .number.precision(.fractionLength(0...2)))
+    }
+
+    /// The same as the layer number field above, for an artboard's own settings.
+    private func numberField(
+        _ label: String,
+        _ artboard: Artboard,
+        _ keyPath: WritableKeyPath<Artboard, CGFloat>,
+        action: String,
+        minimum: CGFloat? = nil
+    ) -> some View {
+        let id = artboard.id
+        return ScrubbableNumberField(
+            label: label,
+            value: binding(artboard, keyPath, action: action),
+            minimum: minimum,
+            onScrubBegan: { scrubOriginArtboard = document.artboard(withID: id) },
+            onScrubChanged: { newValue in document.updateArtboardLive(id) { $0[keyPath: keyPath] = newValue } },
+            onScrubEnded: {
+                if let original = scrubOriginArtboard {
+                    document.commitLiveEdit(from: original, actionName: action, undoManager: undoManager)
+                }
+                scrubOriginArtboard = nil
+            }
+        )
     }
 }
 
