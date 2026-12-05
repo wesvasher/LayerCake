@@ -46,6 +46,8 @@ struct CanvasView: View {
     @State private var hoveredArtboardID: Artboard.ID?
     /// The artboard as it was when the current corner-handle drag began.
     @State private var frameResizeOrigin: Artboard?
+    /// The artboard as it was when the current label drag began.
+    @State private var frameMoveOrigin: Artboard?
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
@@ -120,6 +122,7 @@ struct CanvasView: View {
                         }
                     }
                     .onTapGesture { document.selectedArtboardID = artboard.id }
+                    .gesture(frameMoveGesture(for: artboard))
                     .alignmentGuide(.top) { $0[.bottom] + 6 }
             }
     }
@@ -143,6 +146,32 @@ struct CanvasView: View {
             }
         }
         .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
+    }
+
+    /// Drags a frame around the canvas by its label, recording a single undo step on release.
+    /// Its shapes come along, since their positions are relative to the frame.
+    private func frameMoveGesture(for artboard: Artboard) -> some Gesture {
+        // Global space: the label moves under the pointer, so its local space would shift mid-drag.
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { value in
+                if frameMoveOrigin?.id != artboard.id {
+                    frameMoveOrigin = artboard
+                    document.selectedArtboardID = artboard.id
+                }
+                guard let start = frameMoveOrigin else { return }
+                document.updateArtboardLive(start.id) {
+                    $0.origin = CGPoint(
+                        x: (start.origin.x + value.translation.width / viewport.zoom).rounded(),
+                        y: (start.origin.y + value.translation.height / viewport.zoom).rounded()
+                    )
+                }
+            }
+            .onEnded { _ in
+                if let start = frameMoveOrigin {
+                    document.commitLiveEdit(from: start, actionName: "Move Frame", undoManager: undoManager)
+                }
+                frameMoveOrigin = nil
+            }
     }
 
     /// Drags a corner handle to resize a frame, recording a single undo step on release.

@@ -481,3 +481,29 @@ struct FrameResizeTests {
         #expect(document.artboards[0].layers[0].frame.minX == original.layers[0].frame.minX - 50)
     }
 }
+
+@MainActor
+struct FrameMoveTests {
+    @Test func movingAFrameKeepsItsShapesInsideItAndUndoesInOneStep() {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let original = document.artboards[0]
+
+        for step in 1...4 {
+            document.updateArtboardLive(original.id) {
+                $0.origin = CGPoint(x: original.origin.x + CGFloat(step * 25), y: original.origin.y - 40)
+            }
+        }
+        #expect(document.artboards[0].origin == CGPoint(x: original.origin.x + 100, y: original.origin.y - 40))
+        // Shape positions are relative to the frame, so they're unchanged and move with it.
+        #expect(document.artboards[0].layers == original.layers)
+
+        undo.beginUndoGrouping()
+        document.commitLiveEdit(from: original, actionName: "Move Frame", undoManager: undo)
+        undo.endUndoGrouping()
+        undo.undo()
+        #expect(document.artboards[0] == original)
+        #expect(!undo.canUndo)
+    }
+}
