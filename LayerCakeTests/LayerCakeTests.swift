@@ -1433,3 +1433,117 @@ struct MoveBetweenFramesTests {
         #expect(!document.transferItemsLive([id], to: document.artboards[0].id))
     }
 }
+
+@MainActor
+struct PositionTests {
+    /// A 400×300 frame with a 100×50 rectangle at (10, 20) and a 20×20 ellipse at (200, 100).
+    private func setup() throws -> (DesignDocument, Layer.ID, Layer.ID) {
+        let frame = Artboard(name: "F", size: CGSize(width: 400, height: 300), layers: [
+            Layer(name: "R", kind: .rectangle, frame: CGRect(x: 10, y: 20, width: 100, height: 50), fill: .gray),
+            Layer(name: "E", kind: .ellipse, frame: CGRect(x: 200, y: 100, width: 20, height: 20), fill: .gray),
+        ])
+        let document = DesignDocument(artboards: [frame], settings: scratchSettings())
+        return (document, frame.layers[0].id, frame.layers[1].id)
+    }
+
+    @Test func oneShapeAlignsWithItsFrame() throws {
+        let (document, r, _) = try setup()
+        document.align([r], .right, undoManager: nil)
+        #expect(document.layer(withID: r)?.frame.origin == CGPoint(x: 300, y: 20))
+        document.align([r], .centerY, undoManager: nil)
+        #expect(document.layer(withID: r)?.frame.origin == CGPoint(x: 300, y: 125))
+    }
+
+    @Test func severalShapesAlignWithTheBoxAroundThem() throws {
+        let (document, r, e) = try setup()
+        document.align([r, e], .bottom, undoManager: nil)
+        #expect(document.layer(withID: r)?.frame.maxY == 120)
+        #expect(document.layer(withID: e)?.frame.maxY == 120)
+        document.align([r, e], .left, undoManager: nil)
+        #expect(document.layer(withID: e)?.frame.minX == 10)
+    }
+
+    @Test func alignIsOneUndoStep() throws {
+        let (document, r, e) = try setup()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        document.align([r, e], .top, undoManager: undo)
+        undo.endUndoGrouping()
+        undo.undo()
+        #expect(document.layer(withID: e)?.frame.minY == 100)
+    }
+
+    @Test func xAndYMoveTheWholeSelection() throws {
+        let (document, r, e) = try setup()
+        #expect(document.selectionBounds([r, e]) == CGRect(x: 10, y: 20, width: 210, height: 100))
+        document.moveSelection([r, e], x: 0, y: nil, undoManager: nil)
+        #expect(document.layer(withID: r)?.frame.minX == 0)
+        #expect(document.layer(withID: e)?.frame.minX == 190)
+    }
+
+    @Test func aTurnedShapeLinesUpByHowItLooks() throws {
+        let (document, r, _) = try setup()
+        document.rotate([r], by: 90, undoManager: nil)
+        let layer = try #require(document.layer(withID: r))
+        #expect(layer.rotation == 90)
+        // 100×50 turned a quarter looks 50×100, around the same middle (60, 45).
+        #expect(layer.visualBounds.size.width.rounded() == 50)
+        #expect(layer.visualBounds.size.height.rounded() == 100)
+        document.align([r], .left, undoManager: nil)
+        #expect(abs(document.layer(withID: r)!.visualBounds.minX) < 0.001)
+    }
+
+    @Test func rotatingSeveralTurnsThemAroundTheirSharedMiddle() throws {
+        let (document, r, e) = try setup()
+        let before = try #require(document.selectionBounds([r, e]))
+        document.rotate([r, e], by: 180, undoManager: nil)
+        let after = try #require(document.selectionBounds([r, e]))
+        #expect(abs(after.midX - before.midX) < 0.001 && abs(after.midY - before.midY) < 0.001)
+        // The ellipse was at the bottom right; now it's at the top left.
+        #expect(abs(document.layer(withID: e)!.frame.minX - 10) < 0.001)
+        #expect(document.layer(withID: e)?.rotation == 180)
+    }
+
+    @Test func flippingMirrorsAcrossTheMiddle() throws {
+        let (document, r, e) = try setup()
+        document.flip([r, e], horizontally: true, undoManager: nil)
+        #expect(document.layer(withID: r)?.frame.minX == 120) // was 10..110, now 120..220
+        #expect(document.layer(withID: e)?.frame.minX == 10)
+        #expect(document.layer(withID: r)?.flipX == true)
+        // Flipping a turned shape turns it the other way.
+        document.rotate([r], by: 30, undoManager: nil)
+        document.flip([r], horizontally: false, undoManager: nil)
+        #expect(abs(document.layer(withID: r)!.rotation + 30) < 0.001)
+        #expect(document.layer(withID: r)?.flipY == true)
+    }
+
+    @Test func turnsStayBetweenMinusAndPlus180() {
+        #expect(Layer.normalizedRotation(270) == -90)
+        #expect(Layer.normalizedRotation(-180) == 180)
+        #expect(Layer.normalizedRotation(540) == 180)
+        #expect(Layer.normalizedRotation(45) == 45)
+    }
+
+    @Test func resizingATurnedShapeKeepsTheOppositeCornerStill() {
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 50)
+        let handle = ResizeHandle(x: 1, y: 1)
+        let corner = { (f: CGRect) in ResizeHandle(x: -1, y: -1).point(on: f).rotated(by: 90, around: f.center) }
+        // Turned a quarter, the shape's right side faces down: dragging down 20 widens it by 20.
+        let result = Resizing.resize(frame, rotation: 90, handle: handle, by: CGSize(width: 0, height: 20),
+                                     keepAspect: false, fromCenter: false)
+        #expect(abs(result.width - 120) < 0.001 && abs(result.height - 50) < 0.001)
+        let before = corner(frame), after = corner(result)
+        #expect(abs(before.x - after.x) < 0.001 && abs(before.y - after.y) < 0.001)
+    }
+
+    @Test func turnsAndFlipsSave() throws {
+        let (document, r, _) = try setup()
+        document.rotate([r], by: 45, undoManager: nil)
+        document.flip([r], horizontally: true, undoManager: nil)
+        let loaded = DesignDocument.untitled(settings: scratchSettings())
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        let layer = try #require(loaded.layer(withID: r))
+        #expect(layer.rotation == -45 && layer.flipX && !layer.flipY)
+    }
+}

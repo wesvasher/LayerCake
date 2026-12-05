@@ -63,6 +63,53 @@ struct Layer: Identifiable, Hashable {
     var isLocked = false
     /// For an image, which of the document's images it shows. Copies share it.
     var imageID: UUID? = nil
+    /// Turned clockwise around its middle, in degrees from -180 to 180. `frame` is the
+    /// box before turning.
+    var rotation: CGFloat = 0
+    /// Mirrored left to right, or top to bottom, inside its box, before it's turned.
+    var flipX = false
+    var flipY = false
+
+    /// Where this layer appears: its box turned by `rotation` around its middle.
+    var corners: [CGPoint] {
+        let f = frame
+        let points = [CGPoint(x: f.minX, y: f.minY), CGPoint(x: f.maxX, y: f.minY),
+                      CGPoint(x: f.maxX, y: f.maxY), CGPoint(x: f.minX, y: f.maxY)]
+        return points.map { $0.rotated(by: rotation, around: CGPoint(x: f.midX, y: f.midY)) }
+    }
+
+    /// The smallest upright rectangle around the layer as it appears, turned or not.
+    /// Aligning, snapping and selection boxes use this.
+    var visualBounds: CGRect {
+        guard rotation.truncatingRemainder(dividingBy: 360) != 0 else { return frame }
+        let points = corners
+        let xs = points.map(\.x), ys = points.map(\.y)
+        return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+    }
+
+    /// `degrees` brought into -180 to 180, so turning stays readable.
+    static func normalizedRotation(_ degrees: CGFloat) -> CGFloat {
+        var result = degrees.truncatingRemainder(dividingBy: 360)
+        if result > 180 { result -= 360 }
+        if result <= -180 { result += 360 }
+        // Clear rounding noise such as 89.99999999.
+        return (result * 1_000_000).rounded() / 1_000_000
+    }
+}
+
+extension CGRect {
+    var center: CGPoint { CGPoint(x: midX, y: midY) }
+}
+
+extension CGPoint {
+    /// This point turned clockwise (on screen, where y grows downward) around `center`.
+    func rotated(by degrees: CGFloat, around center: CGPoint) -> CGPoint {
+        guard degrees != 0 else { return self }
+        let radians = degrees * .pi / 180
+        let c = cos(radians), s = sin(radians)
+        let dx = x - center.x, dy = y - center.y
+        return CGPoint(x: center.x + dx * c - dy * s, y: center.y + dx * s + dy * c)
+    }
 }
 
 /// A fixed-size canvas that holds layers, like a Figma frame or Sketch artboard.
@@ -102,6 +149,23 @@ struct Page: Identifiable, Hashable, Codable {
     var id = UUID()
     var name: String
     var artboards: [Artboard]
+}
+
+/// An edge or middle line to align shapes to.
+enum AlignEdge: CaseIterable {
+    case left, centerX, right, top, centerY, bottom
+
+    /// How far `box` moves to line up with the same line of `target`.
+    func shift(moving box: CGRect, to target: CGRect) -> CGSize {
+        switch self {
+        case .left: CGSize(width: target.minX - box.minX, height: 0)
+        case .centerX: CGSize(width: target.midX - box.midX, height: 0)
+        case .right: CGSize(width: target.maxX - box.maxX, height: 0)
+        case .top: CGSize(width: 0, height: target.minY - box.minY)
+        case .centerY: CGSize(width: 0, height: target.midY - box.midY)
+        case .bottom: CGSize(width: 0, height: target.maxY - box.maxY)
+        }
+    }
 }
 
 /// What's selected: shapes and groups on one artboard, or one whole artboard.
@@ -421,6 +485,98 @@ final class DesignDocument {
             selectedLayerID = added.last
         }
         return added
+    }
+
+    /// The box around `items` as they appear, turned or not, in their frame's points.
+    /// Nil unless they're all on one frame.
+    func selectionBounds(_ items: Set<UUID>) -> CGRect? {
+        guard let (p, a) = locate(items: items) else { return nil }
+        let board = pages[p].artboards[a]
+        let boxes = board.normalized(items).compactMap(board.bounds(of:))
+        guard let first = boxes.first else { return nil }
+        return boxes.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    /// Lines up shapes and groups. One item lines up with its frame; several line up with
+    /// the box around them all, each moving as a whole. Turned shapes line up by how they look.
+    func align(_ items: Set<UUID>, _ edge: AlignEdge, undoManager: UndoManager?) {
+        guard let (p, a) = locate(items: items) else { return }
+        let board = pages[p].artboards[a]
+        let boxes = board.normalized(items).compactMap { id in board.bounds(of: id).map { (id, $0) } }
+        guard let first = boxes.first?.1 else { return }
+        let target = boxes.count == 1
+            ? CGRect(origin: .zero, size: board.size)
+            : boxes.dropFirst().reduce(first) { $0.union($1.1) }
+        var shifts: [UUID: CGSize] = [:]
+        for (id, box) in boxes { shifts[id] = edge.shift(moving: box, to: target) }
+        shiftItems(shifts, actionName: "Align", undoManager: undoManager)
+    }
+
+    /// Moves `items` together so the box around them starts at `x` and `y`; nil leaves that axis.
+    func moveSelection(_ items: Set<UUID>, x: CGFloat?, y: CGFloat?, undoManager: UndoManager?) {
+        guard let (p, a) = locate(items: items), let box = selectionBounds(items) else { return }
+        let shift = CGSize(width: x.map { $0 - box.minX } ?? 0, height: y.map { $0 - box.minY } ?? 0)
+        let board = pages[p].artboards[a]
+        shiftItems(Dictionary(uniqueKeysWithValues: board.normalized(items).map { ($0, shift) }),
+                   actionName: "Move", undoManager: undoManager)
+    }
+
+    /// Moves each item, every shape in a group alike, as one undo step.
+    private func shiftItems(_ shifts: [UUID: CGSize], actionName: String, undoManager: UndoManager?) {
+        let moving = shifts.filter { $0.value != .zero }
+        guard let any = moving.keys.first, let (p, a) = locate(item: any) else { return }
+        let board = pages[p].artboards[a]
+        var layerShifts: [Layer.ID: CGSize] = [:]
+        for (item, shift) in moving {
+            for layer in board.layers(in: item) { layerShifts[layer.id] = shift }
+        }
+        changeStructure(actionName: actionName, undoManager: undoManager) {
+            for i in pages[p].artboards[a].layers.indices {
+                if let shift = layerShifts[pages[p].artboards[a].layers[i].id] {
+                    pages[p].artboards[a].layers[i].frame.origin.x += shift.width
+                    pages[p].artboards[a].layers[i].frame.origin.y += shift.height
+                }
+            }
+        }
+    }
+
+    /// Turns `items` clockwise by `degrees` around the middle of the box around them.
+    func rotate(_ items: Set<UUID>, by degrees: CGFloat, undoManager: UndoManager?) {
+        transform(items, actionName: "Rotate", undoManager: undoManager) { layer, pivot in
+            let middle = CGPoint(x: layer.frame.midX, y: layer.frame.midY).rotated(by: degrees, around: pivot)
+            layer.frame.origin = CGPoint(x: middle.x - layer.frame.width / 2, y: middle.y - layer.frame.height / 2)
+            layer.rotation = Layer.normalizedRotation(layer.rotation + degrees)
+        }
+    }
+
+    /// Mirrors `items` left to right (or top to bottom) across the middle of the box around them.
+    func flip(_ items: Set<UUID>, horizontally: Bool, undoManager: UndoManager?) {
+        let name = horizontally ? "Flip Horizontal" : "Flip Vertical"
+        transform(items, actionName: name, undoManager: undoManager) { layer, pivot in
+            if horizontally {
+                layer.frame.origin.x = 2 * pivot.x - layer.frame.maxX
+                layer.flipX.toggle()
+            } else {
+                layer.frame.origin.y = 2 * pivot.y - layer.frame.maxY
+                layer.flipY.toggle()
+            }
+            // A mirror turns the other way: mirroring after turning by θ is turning by -θ after mirroring.
+            layer.rotation = Layer.normalizedRotation(-layer.rotation)
+        }
+    }
+
+    /// Changes every shape in `items` in one undo step, given the middle of the box around them.
+    private func transform(_ items: Set<UUID>, actionName: String, undoManager: UndoManager?,
+                           _ change: (inout Layer, CGPoint) -> Void) {
+        guard let (p, a) = locate(items: items), let box = selectionBounds(items) else { return }
+        let board = pages[p].artboards[a]
+        let ids = Set(board.normalized(items).flatMap { board.layers(in: $0).map(\.id) })
+        let pivot = CGPoint(x: box.midX, y: box.midY)
+        changeStructure(actionName: actionName, undoManager: undoManager) {
+            for i in pages[p].artboards[a].layers.indices where ids.contains(pages[p].artboards[a].layers[i].id) {
+                change(&pages[p].artboards[a].layers[i], pivot)
+            }
+        }
     }
 
     /// Resizes an image layer to its picture's pixel size divided by `divisor`: 1 for one

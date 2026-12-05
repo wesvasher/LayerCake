@@ -26,6 +26,33 @@ struct ResizeHandle: Hashable, CaseIterable {
 
 /// Resize rules for dragging a handle. No view code, so it can be tested.
 enum Resizing {
+    /// Like `resize`, for a shape turned clockwise by `rotation` degrees around its middle.
+    /// `translation` is how far the pointer moved on the artboard; the handle moves along
+    /// the shape's own sides, and the opposite side stays where it is on screen.
+    static func resize(
+        _ frame: CGRect,
+        rotation: CGFloat,
+        handle: ResizeHandle,
+        by translation: CGSize,
+        keepAspect: Bool,
+        fromCenter: Bool
+    ) -> CGRect {
+        guard rotation != 0 else {
+            return resize(frame, handle: handle, by: translation, keepAspect: keepAspect, fromCenter: fromCenter)
+        }
+        let local = CGPoint(x: translation.width, y: translation.height).rotated(by: -rotation, around: .zero)
+        var result = resize(frame, handle: handle, by: CGSize(width: local.x, height: local.y),
+                            keepAspect: keepAspect, fromCenter: fromCenter)
+        guard !fromCenter else { return result }
+        // Turning happens around the middle, which moved, so put the opposite side back.
+        let opposite = ResizeHandle(x: -handle.x, y: -handle.y)
+        let before = opposite.point(on: frame).rotated(by: rotation, around: CGPoint(x: frame.midX, y: frame.midY))
+        let after = opposite.point(on: result).rotated(by: rotation, around: CGPoint(x: result.midX, y: result.midY))
+        result.origin.x += before.x - after.x
+        result.origin.y += before.y - after.y
+        return result
+    }
+
     static let minimumSize: CGFloat = 1
 
     /// The frame after dragging `handle` by `translation` (in artboard points) from `frame`.

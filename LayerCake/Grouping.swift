@@ -96,7 +96,10 @@ indirect enum LayerNode: Identifiable, Hashable {
                 fill: layer.fill,
                 isHidden: layer.isHidden,
                 isLocked: layer.isLocked,
-                imageID: layer.imageID
+                imageID: layer.imageID,
+                rotation: layer.rotation,
+                flipX: layer.flipX,
+                flipY: layer.flipY
             ))
         case .group(let group, let children):
             .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),
@@ -254,7 +257,7 @@ extension Artboard {
 
     /// The rectangle around a shape, or around everything in a group.
     func bounds(of item: UUID) -> CGRect? {
-        let frames = layers(in: item).map(\.frame)
+        let frames = layers(in: item).map(\.visualBounds)
         guard let first = frames.first else { return nil }
         return frames.dropFirst().reduce(first) { $0.union($1) }
     }

@@ -387,6 +387,8 @@ struct ArtboardView: View {
 
     /// The layer as it was when the current resize began.
     @State private var dragOrigin: Layer?
+    /// The shape as it was when the current turn began.
+    @State private var rotateOrigin: Layer?
     /// The handle being dragged in the current resize.
     @State private var activeHandle: ResizeHandle?
     /// The shape the current move started on.
@@ -417,22 +419,28 @@ struct ArtboardView: View {
                     .frame(width: layer.frame.width, height: layer.frame.height)
                     // Thin lines get a few extra points around them to be easier to click.
                     .contentShape(Rectangle().inset(by: layer.frame.height < 8 ? -4 : 0))
+                    // Mirrored inside its box, then turned around its middle. Clicks follow both.
+                    .scaleEffect(x: layer.flipX ? -1 : 1, y: layer.flipY ? -1 : 1)
+                    .rotationEffect(.degrees(layer.rotation))
                     .offset(x: layer.frame.minX, y: layer.frame.minY)
                     .onTapGesture { click(layer) }
                     .gesture(moveGesture(for: layer))
                     .allowsHitTesting(!artboard.isLocked(layer.id))
             }
             // An outline around each selected shape, and around everything in each selected group.
+            // A turned shape's outline turns with it; groups get the upright box around them.
             ForEach(selectionBounds, id: \.id) { item in
                 // Divide by zoom so the outline stays the same thickness on screen.
                 Rectangle()
                     .stroke(Color.accentColor, lineWidth: 1.5 / zoom)
                     .frame(width: item.bounds.width, height: item.bounds.height)
+                    .rotationEffect(.degrees(item.rotation))
                     .offset(x: item.bounds.minX, y: item.bounds.minY)
                     .allowsHitTesting(false)
             }
             if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
                !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
+                rotateHandles(for: selected)
                 resizeHandles(for: selected)
             }
             DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
@@ -440,6 +448,7 @@ struct ArtboardView: View {
         // Pinned to the top-left corner: a layer reaching past the frame's edge makes the
         // stack bigger than the frame, and centring that would shift every layer.
         .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
+        .coordinateSpace(.named(Self.space))
         // Shapes being dragged show outside the frame, on their way to another one.
         .clipShape(Rectangle().inset(by: moveOrigins.isEmpty ? 0 : -100_000))
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
@@ -462,9 +471,16 @@ struct ArtboardView: View {
         }
     }
 
-    /// The selected shapes and groups on this artboard, with the rectangle around each.
-    private var selectionBounds: [(id: UUID, bounds: CGRect)] {
-        document.selectedItemIDs.compactMap { id in artboard.bounds(of: id).map { (id, $0) } }
+    /// This artboard's own points, for pointer positions while turning a shape.
+    private static let space = "artboard"
+
+    /// The selected shapes and groups on this artboard, each with its outline: a shape's
+    /// own box and turn, or the upright box around a group.
+    private var selectionBounds: [(id: UUID, bounds: CGRect, rotation: CGFloat)] {
+        document.selectedItemIDs.compactMap { id in
+            if let layer = artboard.layers.first(where: { $0.id == id }) { return (id, layer.frame, layer.rotation) }
+            return artboard.bounds(of: id).map { (id, $0, 0) }
+        }
     }
 
     /// What a drag on `layer` moves: the shape, or a group it's in when that group is
@@ -545,9 +561,46 @@ struct ArtboardView: View {
                 .padding(3 / zoom)
                 .contentShape(Rectangle())
                 .pointerStyle(.frameResize(position: handle.pointerPosition))
-                .position(handle.point(on: layer.frame))
+                .position(handle.point(on: layer.frame).rotated(by: layer.rotation, around: layer.frame.center))
                 .gesture(resizeGesture(for: layer, handle: handle))
         }
+    }
+
+    /// Areas just outside each corner of the selected shape: dragging one turns the shape
+    /// around its middle, like Figma. Hold ⇧ to turn in steps of 15°.
+    private func rotateHandles(for layer: Layer) -> some View {
+        let corners = ResizeHandle.allCases.filter(\.isCorner)
+        let size = 18 / zoom
+        let reach = 10 / zoom
+        return ForEach(corners, id: \.self) { corner in
+            let point = corner.point(on: layer.frame)
+            let outside = CGPoint(x: point.x + CGFloat(corner.x) * reach, y: point.y + CGFloat(corner.y) * reach)
+            Color.clear
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+                .pointerStyle(.image(Image(systemName: "arrow.trianglehead.clockwise.rotate.90"), hotSpot: .center))
+                .position(outside.rotated(by: layer.rotation, around: layer.frame.center))
+                .gesture(rotateGesture(for: layer))
+        }
+    }
+
+    private func rotateGesture(for layer: Layer) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                if rotateOrigin?.id != layer.id { rotateOrigin = layer }
+                guard let start = rotateOrigin else { return }
+                let middle = start.frame.center
+                let angle = { (p: CGPoint) in atan2(p.y - middle.y, p.x - middle.x) * 180 / .pi }
+                var degrees = start.rotation + angle(value.location) - angle(value.startLocation)
+                if NSEvent.modifierFlags.contains(.shift) { degrees = (degrees / 15).rounded() * 15 }
+                document.updateLayerLive(start.id) { $0.rotation = Layer.normalizedRotation(degrees) }
+            }
+            .onEnded { _ in
+                if let start = rotateOrigin {
+                    document.commitLiveEdit(from: start, actionName: "Rotate", undoManager: undoManager)
+                }
+                rotateOrigin = nil
+            }
     }
 
     /// Drags a handle to resize a layer, recording a single undo step on release.
@@ -572,7 +625,7 @@ struct ArtboardView: View {
     private func moveTarget() -> Artboard.ID? {
         guard !moveOrigins.isEmpty, let current = document.artboard(withID: artboard.id) else { return nil }
         let moving = Set(moveOrigins.map(\.id))
-        let frames = current.layers.filter { moving.contains($0.id) }.map(\.frame)
+        let frames = current.layers.filter { moving.contains($0.id) }.map(\.visualBounds)
         guard let first = frames.first else { return nil }
         let bounds = frames.dropFirst().reduce(first) { $0.union($1) }
         let middle = CGPoint(x: current.origin.x + bounds.midX, y: current.origin.y + bounds.midY)
@@ -621,7 +674,7 @@ struct ArtboardView: View {
         let measuring = flags.contains(.shift)
 
         // Everything being moved snaps and measures as one rectangle.
-        let start = moveOrigins.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+        let start = moveOrigins.dropFirst().reduce(first.visualBounds) { $0.union($1.visualBounds) }
         let moving = Set(moveOrigins.map(\.id))
         var frame = start
         frame.origin = CGPoint(
@@ -647,11 +700,13 @@ struct ArtboardView: View {
         let flags = NSEvent.modifierFlags
         let keepAspect = flags.contains(.shift)
         let fromCenter = flags.contains(.option)
-        // Snapping one edge can't also keep proportions or a fixed center, so it only applies to plain resizes.
-        let snapping = !flags.contains(.command) && !keepAspect && !fromCenter
+        // Snapping one edge can't also keep proportions or a fixed center, so it only applies to
+        // plain resizes of upright shapes.
+        let snapping = !flags.contains(.command) && !keepAspect && !fromCenter && start.rotation == 0
 
         var frame = Resizing.resize(
             start.frame,
+            rotation: start.rotation,
             handle: handle,
             by: CGSize(width: dragTranslation.width / zoom, height: dragTranslation.height / zoom),
             keepAspect: keepAspect,
@@ -781,6 +836,8 @@ struct InspectorView: View {
         Form {
             if let layer = document.selectedLayer {
                 layerSettings(layer)
+                PositionSection(document: document, items: [layer.id])
+                SizeSection(document: document, layer: layer)
             } else if let group = document.selectedGroupID.flatMap(document.group(withID:)) {
                 Section("Group") {
                     TextField("Name", text: Binding(
@@ -788,9 +845,11 @@ struct InspectorView: View {
                         set: { document.renameGroup(group.id, to: $0, undoManager: undoManager) }
                     ))
                 }
+                PositionSection(document: document, items: [group.id])
             } else if document.selectedItemIDs.count > 1 {
                 Text("\(document.selectedItemIDs.count) items selected")
                     .foregroundStyle(.secondary)
+                PositionSection(document: document, items: document.selectedItemIDs)
             } else if let artboard = document.selectedArtboard {
                 artboardSettings(artboard)
             } else {
@@ -827,12 +886,6 @@ struct InspectorView: View {
             } else {
                 ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
             }
-        }
-        Section("Position and Size") {
-            numberField("X", layer, \.frame.origin.x, action: "Move Layer")
-            numberField("Y", layer, \.frame.origin.y, action: "Move Layer")
-            numberField("W", layer, \.frame.size.width, action: "Resize Layer", minimum: 1)
-            numberField("H", layer, \.frame.size.height, action: "Resize Layer", minimum: 1)
         }
     }
 

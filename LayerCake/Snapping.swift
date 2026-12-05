@@ -97,9 +97,9 @@ enum Snapping {
     private static func targets(moving: Set<Layer.ID>, in artboard: Artboard) -> (x: [CGFloat], y: [CGFloat]) {
         let others = artboard.layers.filter { !moving.contains($0.id) && !artboard.isHidden($0.id) }
         let x: [CGFloat] = [0, artboard.size.width / 2, artboard.size.width]
-            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minX, layer.frame.midX, layer.frame.maxX] }
+            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.visualBounds.minX, layer.visualBounds.midX, layer.visualBounds.maxX] }
         let y: [CGFloat] = [0, artboard.size.height / 2, artboard.size.height]
-            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.frame.minY, layer.frame.midY, layer.frame.maxY] }
+            + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.visualBounds.minY, layer.visualBounds.midY, layer.visualBounds.maxY] }
         return (x, y)
     }
 
@@ -123,7 +123,7 @@ enum Snapping {
     /// directly beside it, or else the artboard's edge. Sides with no gap
     /// (touching, overlapping or outside the artboard) are left out.
     static func distances(from frame: CGRect, moving: Set<Layer.ID>, in artboard: Artboard) -> [DistanceMeasurement] {
-        let others = artboard.layers.filter { !moving.contains($0.id) && !artboard.isHidden($0.id) }.map(\.frame)
+        let others = artboard.layers.filter { !moving.contains($0.id) && !artboard.isHidden($0.id) }.map(\.visualBounds)
         let besideVertically = others.filter { $0.minY < frame.maxY && $0.maxY > frame.minY }
         let besideHorizontally = others.filter { $0.minX < frame.maxX && $0.maxX > frame.minX }
 

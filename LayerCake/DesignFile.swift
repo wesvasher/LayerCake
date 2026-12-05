@@ -95,7 +95,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY
     }
 
     init(from decoder: Decoder) throws {
@@ -109,7 +109,10 @@ extension Layer: Codable {
             groupID: try c.decodeIfPresent(UUID.self, forKey: .groupID),
             isHidden: try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false,
             isLocked: try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false,
-            imageID: try c.decodeIfPresent(UUID.self, forKey: .imageID)
+            imageID: try c.decodeIfPresent(UUID.self, forKey: .imageID),
+            rotation: try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0,
+            flipX: try c.decodeIfPresent(Bool.self, forKey: .flipX) ?? false,
+            flipY: try c.decodeIfPresent(Bool.self, forKey: .flipY) ?? false
         )
     }
 
@@ -124,6 +127,10 @@ extension Layer: Codable {
         try c.encode(isHidden, forKey: .isHidden)
         try c.encode(isLocked, forKey: .isLocked)
         try c.encodeIfPresent(imageID, forKey: .imageID)
+        // Left out when unset, so files of unturned shapes stay as they were.
+        if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
+        if flipX { try c.encode(flipX, forKey: .flipX) }
+        if flipY { try c.encode(flipY, forKey: .flipY) }
     }
 }
 
