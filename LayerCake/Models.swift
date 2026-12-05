@@ -18,7 +18,14 @@ struct Artboard: Identifiable, Hashable {
     let id = UUID()
     var name: String
     var size: CGSize
+    var background: Color = .white
     var layers: [Layer]
+}
+
+/// What's selected: one layer or one whole artboard.
+enum Selection: Hashable {
+    case layer(Layer.ID)
+    case artboard(Artboard.ID)
 }
 
 /// The open design: its artboards plus what's currently selected.
@@ -26,7 +33,21 @@ struct Artboard: Identifiable, Hashable {
 @Observable
 final class DesignDocument {
     var artboards: [Artboard]
-    var selectedLayerID: Layer.ID?
+    var selection: Selection?
+
+    /// The selected layer's ID, or nil when nothing or an artboard is selected.
+    /// Setting it selects that layer.
+    var selectedLayerID: Layer.ID? {
+        get { if case .layer(let id) = selection { id } else { nil } }
+        set { selection = newValue.map(Selection.layer) }
+    }
+
+    /// The selected artboard's ID, or nil when nothing or a layer is selected.
+    /// Setting it selects that artboard.
+    var selectedArtboardID: Artboard.ID? {
+        get { if case .artboard(let id) = selection { id } else { nil } }
+        set { selection = newValue.map(Selection.artboard) }
+    }
 
     /// Edits sharing a key within this window collapse into one undo step,
     /// so dragging a color picker or a slider is undone in one go.
@@ -40,6 +61,14 @@ final class DesignDocument {
 
     var selectedLayer: Layer? {
         selectedLayerID.flatMap(layer(withID:))
+    }
+
+    var selectedArtboard: Artboard? {
+        selectedArtboardID.flatMap(artboard(withID:))
+    }
+
+    func artboard(withID id: Artboard.ID) -> Artboard? {
+        artboards.first { $0.id == id }
     }
 
     func layer(withID id: Layer.ID) -> Layer? {
@@ -66,16 +95,49 @@ final class DesignDocument {
         guard new != old else { return }
         artboards[a].layers[l] = new
 
-        let coalesces = coalesceKey != nil
-            && coalesceKey == lastCoalesceKey
-            && now.timeIntervalSince(lastCoalesceTime) < Self.coalesceWindow
-        lastCoalesceKey = coalesceKey
-        lastCoalesceTime = now
         // The undo step registered by the run's first edit already restores
         // the layer as it was before the run started.
-        if coalesces { return }
+        if continuesRun(coalesceKey, at: now) { return }
 
         registerUndo(restoring: old, actionName: actionName, undoManager: undoManager)
+    }
+
+    /// Changes an artboard's own settings (name, size, background) and registers
+    /// the reverse change with `undoManager`. Its layers are left alone; use
+    /// `updateLayer` for those.
+    ///
+    /// - Parameter coalesceKey: Repeated edits with the same key less than
+    ///   `coalesceWindow` apart share a single undo step.
+    func updateArtboard(
+        _ id: Artboard.ID,
+        actionName: String,
+        undoManager: UndoManager?,
+        coalesceKey: String? = nil,
+        now: Date = .now,
+        _ change: (inout Artboard) -> Void
+    ) {
+        guard let a = artboards.firstIndex(where: { $0.id == id }) else { return }
+        let old = artboards[a]
+        var new = old
+        change(&new)
+        new.layers = old.layers
+        guard new != old else { return }
+        artboards[a] = new
+
+        if continuesRun(coalesceKey, at: now) { return }
+
+        registerUndo(restoring: old, actionName: actionName, undoManager: undoManager)
+    }
+
+    /// Whether an edit with `key` at `now` belongs to the same run as the previous
+    /// edit, so it shares that edit's undo step. Also starts tracking a new run.
+    private func continuesRun(_ key: String?, at now: Date) -> Bool {
+        let continues = key != nil
+            && key == lastCoalesceKey
+            && now.timeIntervalSince(lastCoalesceTime) < Self.coalesceWindow
+        lastCoalesceKey = key
+        lastCoalesceTime = now
+        return continues
     }
 
     /// Changes a layer without recording undo, for live feedback during a drag.
@@ -101,6 +163,23 @@ final class DesignDocument {
                 guard let (a, l) = document.indices(of: layer.id) else { return }
                 let current = document.artboards[a].layers[l]
                 document.artboards[a].layers[l] = layer
+                document.registerUndo(restoring: current, actionName: actionName, undoManager: undoManager)
+            }
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    /// Restores an artboard's own settings; its layers stay as they are now.
+    private func registerUndo(restoring artboard: Artboard, actionName: String, undoManager: UndoManager?) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { document in
+            MainActor.assumeIsolated {
+                document.lastCoalesceKey = nil
+                guard let a = document.artboards.firstIndex(where: { $0.id == artboard.id }) else { return }
+                let current = document.artboards[a]
+                var restored = artboard
+                restored.layers = current.layers
+                document.artboards[a] = restored
                 document.registerUndo(restoring: current, actionName: actionName, undoManager: undoManager)
             }
         }

@@ -46,7 +46,7 @@ struct CanvasView: View {
     var body: some View {
         Color(nsColor: .underPageBackgroundColor)
             .contentShape(Rectangle())
-            .onTapGesture { document.selectedLayerID = nil }
+            .onTapGesture { document.selection = nil }
             // An overlay doesn't take part in layout, so artboards can sit
             // anywhere, including off screen, without resizing the canvas.
             .overlay(alignment: .topLeading) {
@@ -89,7 +89,9 @@ struct CanvasView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(artboard.name)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(document.selectedArtboardID == artboard.id ? Color.accentColor : .secondary)
+                        .contentShape(Rectangle())
+                        .onTapGesture { document.selectedArtboardID = artboard.id }
                     ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom)
                 }
             }
@@ -109,14 +111,14 @@ struct ArtboardView: View {
     @State private var dragOrigin: Layer?
     /// How far the pointer has moved in the current drag, in screen points.
     @State private var dragTranslation: CGSize = .zero
-    /// Lines the dragged layer has snapped to (⌘-drag).
+    /// Lines the dragged layer has snapped to (any drag without ⌘).
     @State private var guides: [SnapGuide] = []
-    /// Gaps around the dragged layer (⌘⇧-drag).
+    /// Gaps around the dragged layer (⇧-drag).
     @State private var distances: [DistanceMeasurement] = []
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Rectangle().fill(.white)
+            Rectangle().fill(artboard.background)
             ForEach(artboard.layers) { layer in
                 shape(for: layer)
                     .frame(width: layer.frame.width, height: layer.frame.height)
@@ -136,8 +138,15 @@ struct ArtboardView: View {
         .frame(width: artboard.size.width, height: artboard.size.height)
         .clipped()
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+        .overlay {
+            if document.selectedArtboardID == artboard.id {
+                // After the clip, so the whole border shows; divided by zoom to keep it the same on screen.
+                Rectangle().stroke(Color.accentColor, lineWidth: 1.5 / zoom)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
-        .onTapGesture { document.selectedLayerID = nil }
+        .onTapGesture { document.selection = nil }
         // Pressing or releasing ⌘ or ⇧ mid-drag takes effect without waiting for the mouse to move.
         .onModifierKeysChanged(mask: [.command, .shift]) { _, _ in
             if dragOrigin != nil { applyDrag() }
@@ -145,7 +154,7 @@ struct ArtboardView: View {
     }
 
     /// Drags a layer, updating it live and recording a single undo step on release.
-    /// Hold ⌘ to snap, and ⌘⇧ to also see the distances around it.
+    /// Snaps by default; hold ⌘ to move freely, and ⇧ to see the distances around it.
     private func moveGesture(for layer: Layer) -> some Gesture {
         // Global space: the layer moves under the pointer, so its local space would shift mid-drag.
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
@@ -172,8 +181,8 @@ struct ArtboardView: View {
     private func applyDrag() {
         guard let start = dragOrigin else { return }
         let flags = NSEvent.modifierFlags
-        let snapping = flags.contains(.command)
-        let measuring = snapping && flags.contains(.shift)
+        let snapping = !flags.contains(.command)
+        let measuring = flags.contains(.shift)
 
         var frame = start.frame
         frame.origin = CGPoint(
@@ -268,25 +277,44 @@ struct InspectorView: View {
     var body: some View {
         Form {
             if let layer = document.selectedLayer {
-                Section("Layer") {
-                    TextField("Name", text: binding(layer, \.name, action: "Rename Layer", coalesce: true))
-                    LabeledContent("Type", value: layer.kind.rawValue.capitalized)
-                    ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
-                }
-                Section("Frame") {
-                    numberField("X", layer, \.frame.origin.x, action: "Move Layer")
-                    numberField("Y", layer, \.frame.origin.y, action: "Move Layer")
-                    numberField("W", layer, \.frame.size.width, action: "Resize Layer", minimum: 1)
-                    numberField("H", layer, \.frame.size.height, action: "Resize Layer", minimum: 1)
-                }
+                layerSettings(layer)
+            } else if let artboard = document.selectedArtboard {
+                artboardSettings(artboard)
             } else {
                 Text("No selection")
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        // Fresh fields per layer, so a half-typed value never lands on the next selection.
-        .id(document.selectedLayerID)
+        // Fresh fields per selection, so a half-typed value never lands on the next one.
+        .id(document.selection)
+    }
+
+    @ViewBuilder
+    private func layerSettings(_ layer: Layer) -> some View {
+        Section("Layer") {
+            TextField("Name", text: binding(layer, \.name, action: "Rename Layer", coalesce: true))
+            LabeledContent("Type", value: layer.kind.rawValue.capitalized)
+            ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+        }
+        Section("Position and Size") {
+            numberField("X", binding(layer, \.frame.origin.x, action: "Move Layer"))
+            numberField("Y", binding(layer, \.frame.origin.y, action: "Move Layer"))
+            numberField("W", binding(layer, \.frame.size.width, action: "Resize Layer"), minimum: 1)
+            numberField("H", binding(layer, \.frame.size.height, action: "Resize Layer"), minimum: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func artboardSettings(_ artboard: Artboard) -> some View {
+        Section("Frame") {
+            TextField("Name", text: binding(artboard, \.name, action: "Rename Frame", coalesce: true))
+            ColorPicker("Background", selection: binding(artboard, \.background, action: "Change Background", coalesce: true))
+        }
+        Section("Size") {
+            numberField("W", binding(artboard, \.size.width, action: "Resize Frame"), minimum: 1)
+            numberField("H", binding(artboard, \.size.height, action: "Resize Frame"), minimum: 1)
+        }
     }
 
     /// A binding that edits the live layer through the document, so each change is undoable.
@@ -309,15 +337,27 @@ struct InspectorView: View {
         )
     }
 
-    /// A numeric field that commits on Return or when focus leaves it.
-    private func numberField(
-        _ label: String,
-        _ layer: Layer,
-        _ keyPath: WritableKeyPath<Layer, CGFloat>,
+    /// The same as the layer binding above, for an artboard's own settings.
+    private func binding<Value: Equatable>(
+        _ artboard: Artboard,
+        _ keyPath: WritableKeyPath<Artboard, Value>,
         action: String,
-        minimum: CGFloat? = nil
-    ) -> some View {
-        let value = binding(layer, keyPath, action: action)
+        coalesce: Bool = false
+    ) -> Binding<Value> {
+        let id = artboard.id
+        return Binding(
+            get: { document.artboard(withID: id)?[keyPath: keyPath] ?? artboard[keyPath: keyPath] },
+            set: { newValue in
+                document.updateArtboard(
+                    id, actionName: action, undoManager: undoManager,
+                    coalesceKey: coalesce ? "\(action)-\(id)" : nil
+                ) { $0[keyPath: keyPath] = newValue }
+            }
+        )
+    }
+
+    /// A numeric field that commits on Return or when focus leaves it.
+    private func numberField(_ label: String, _ value: Binding<CGFloat>, minimum: CGFloat? = nil) -> some View {
         let clamped = Binding<Double>(
             get: { Double(value.wrappedValue) },
             set: { value.wrappedValue = max(CGFloat($0), minimum ?? -.infinity) }

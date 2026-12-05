@@ -236,3 +236,69 @@ struct SnappingTests {
         #expect(distances.count == 3)
     }
 }
+
+@MainActor
+struct ArtboardSelectionTests {
+    @Test func selectingAFrameDeselectsTheLayerAndBack() {
+        let document = DesignDocument()
+        let artboard = document.artboards[0]
+        document.selectedLayerID = artboard.layers[0].id
+
+        document.selectedArtboardID = artboard.id
+        #expect(document.selectedLayerID == nil)
+        #expect(document.selectedArtboard == artboard)
+
+        document.selectedLayerID = artboard.layers[1].id
+        #expect(document.selectedArtboardID == nil)
+    }
+
+    @Test func frameEditsAreUndoable() {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let id = document.artboards[0].id
+
+        undo.beginUndoGrouping()
+        document.updateArtboard(id, actionName: "Resize Frame", undoManager: undo) {
+            $0.size = CGSize(width: 1440, height: 900)
+            $0.background = .black
+        }
+        undo.endUndoGrouping()
+        #expect(document.artboards[0].size == CGSize(width: 1440, height: 900))
+        #expect(document.artboards[0].background == .black)
+
+        undo.undo()
+        #expect(document.artboards[0].size == CGSize(width: 800, height: 600))
+        #expect(document.artboards[0].background == .white)
+
+        undo.redo()
+        #expect(document.artboards[0].size == CGSize(width: 1440, height: 900))
+    }
+
+    @Test func frameEditsLeaveLayersAlone() {
+        let document = DesignDocument()
+        let id = document.artboards[0].id
+        let layers = document.artboards[0].layers
+
+        document.updateArtboard(id, actionName: "Clear", undoManager: nil) { $0.layers = [] }
+        #expect(document.artboards[0].layers == layers)
+    }
+
+    @Test func undoingAFrameEditKeepsLaterLayerEdits() {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let artboardID = document.artboards[0].id
+        let layerID = document.artboards[0].layers[0].id
+
+        // A frame edit, then a layer edit that isn't undone.
+        undo.beginUndoGrouping()
+        document.updateArtboard(artboardID, actionName: "Rename Frame", undoManager: undo) { $0.name = "Phone" }
+        undo.endUndoGrouping()
+        document.updateLayerLive(layerID) { $0.name = "Kept" }
+
+        undo.undo()
+        #expect(document.artboards[0].name == "Desktop")
+        #expect(document.layer(withID: layerID)?.name == "Kept")
+    }
+}
