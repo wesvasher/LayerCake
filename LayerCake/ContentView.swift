@@ -10,7 +10,8 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             DocumentSidebar(document: document)
-                .navigationSplitViewColumnWidth(min: 340, ideal: 400)
+                // No real minimum, so the sidebar can be dragged as narrow as you like.
+                .navigationSplitViewColumnWidth(min: 1, ideal: 400, max: 2000)
         } detail: {
             CanvasView(document: document)
                 .inspector(isPresented: $showInspector) {
