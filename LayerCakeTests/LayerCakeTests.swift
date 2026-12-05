@@ -1324,3 +1324,112 @@ struct LayerListScrollTests {
         #expect(LayersPanel.clampedScroll(50, contentHeight: 100, visibleHeight: 200) == 0)
     }
 }
+
+/// A settings store of its own, so tests don't touch the app's.
+private func scratchSettings() -> UserDefaults {
+    let name = "LayerCakeTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defaults.removePersistentDomain(forName: name)
+    return defaults
+}
+
+@MainActor
+struct ViewStateTests {
+    @Test func layoutSavesInTheFile() throws {
+        let settings = scratchSettings()
+        let document = DesignDocument.untitled(settings: settings)
+        document.updateViewState(makeDefault: false) {
+            $0.sidebarWidth = 300
+            $0.layersPanelCollapsed = true
+            $0.viewport = CanvasViewport(pan: CGSize(width: 40, height: -20), zoom: 2)
+        }
+        let file = try DesignFile.decoded(from: document.file.encoded())
+        // Opened on another Mac, with nothing remembered there.
+        let loaded = DesignDocument.untitled(settings: scratchSettings())
+        loaded.load(file)
+        #expect(loaded.viewState == document.viewState)
+        #expect(loaded.documentID == document.documentID)
+    }
+
+    @Test func changesByHandBecomeTheDefaultForNewFilesOnly() {
+        let settings = scratchSettings()
+        let old = DesignDocument.untitled(settings: settings)
+        old.updateViewState(makeDefault: true) { $0.inspectorWidth = 310 }
+        #expect(old.viewState.inspectorWidth == 310)
+
+        let other = DesignDocument.untitled(settings: settings)
+        #expect(other.viewState.inspectorWidth == 310)
+        other.updateViewState(makeDefault: true) { $0.sidebarWidth = 222 }
+
+        // The first file keeps its own sidebar width; new files get both changes.
+        #expect(old.viewState.sidebarWidth == ViewState().sidebarWidth)
+        let new = DesignDocument.untitled(settings: settings)
+        #expect(new.viewState.sidebarWidth == 222)
+        #expect(new.viewState.inspectorWidth == 310)
+    }
+
+    @Test func measuredSizesAndZoomDontBecomeDefaults() {
+        let settings = scratchSettings()
+        let document = DesignDocument.untitled(settings: settings)
+        document.updateViewState(makeDefault: false) {
+            $0.pagesHeight = 333
+            $0.viewport = CanvasViewport(pan: .zero, zoom: 3)
+        }
+        let new = DesignDocument.untitled(settings: settings)
+        #expect(new.viewState.pagesHeight == ViewState().pagesHeight)
+        #expect(new.viewState.viewport == nil)
+    }
+
+    @Test func theLayoutRememberedOnThisMacWinsOverTheSavedOne() throws {
+        let settings = scratchSettings()
+        let document = DesignDocument.untitled(settings: settings)
+        let saved = document.file
+        // Changed after the last save, with nothing else edited.
+        document.updateViewState(makeDefault: false) { $0.showInspector = false }
+        document.rememberViewState()
+
+        let reopened = DesignDocument.untitled(settings: settings)
+        reopened.load(saved)
+        #expect(reopened.viewState.showInspector == false)
+    }
+
+    @Test func olderFilesOpenWithTheDefaultLayout() throws {
+        let settings = scratchSettings()
+        DesignDocument.untitled(settings: settings).updateViewState(makeDefault: true) { $0.sidebarWidth = 280 }
+        let json = #"{"version":1,"currentPageID":"00000000-0000-0000-0000-000000000001","pages":[{"id":"00000000-0000-0000-0000-000000000001","name":"Page 1","artboards":[]}]}"#
+        let document = DesignDocument.untitled(settings: settings)
+        document.load(try DesignFile.decoded(from: Data(json.utf8)))
+        #expect(document.viewState.sidebarWidth == 280)
+        // A layout saved before a setting existed still reads.
+        let partial = try JSONDecoder().decode(ViewState.self, from: Data(#"{"sidebarWidth":150}"#.utf8))
+        #expect(partial.sidebarWidth == 150 && partial.inspectorWidth == ViewState().inspectorWidth)
+    }
+}
+
+@MainActor
+struct MoveBetweenFramesTests {
+    @Test func shapesAndGroupsMoveToAnotherFrameKeepingTheirPlaceOnTheCanvas() throws {
+        let a = Artboard(name: "A", origin: CGPoint(x: 0, y: 0), size: CGSize(width: 400, height: 400), layers: [])
+        let b = Artboard(name: "B", origin: CGPoint(x: 500, y: 100), size: CGSize(width: 400, height: 400), layers: [])
+        let document = DesignDocument(artboards: [a, b], settings: scratchSettings())
+        document.selectedArtboardID = a.id
+        let one = try #require(document.addShape(.rectangle, undoManager: nil))
+        let two = try #require(document.addShape(.ellipse, undoManager: nil))
+        let group = try #require(document.group([one, two], undoManager: nil))
+        let before = try #require(document.layer(withID: one)).frame
+
+        #expect(document.transferItemsLive([group], to: b.id))
+        let moved = try #require(document.artboard(withID: b.id))
+        #expect(document.artboard(withID: a.id)?.layers.isEmpty == true)
+        #expect(moved.groups.map(\.id) == [group])
+        #expect(Set(moved.layers.map(\.id)) == [one, two])
+        // 500 right and 100 down on the canvas is (−500, −100) in B's own points.
+        #expect(document.layer(withID: one)?.frame == before.offsetBy(dx: -500, dy: -100))
+    }
+
+    @Test func movingIntoTheSameFrameDoesNothing() throws {
+        let document = DesignDocument.untitled(settings: scratchSettings())
+        let id = try #require(document.addShape(.rectangle, undoManager: nil))
+        #expect(!document.transferItemsLive([id], to: document.artboards[0].id))
+    }
+}

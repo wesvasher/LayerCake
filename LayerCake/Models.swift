@@ -181,20 +181,62 @@ final class DesignDocument {
     /// Edits sharing a key within this window collapse into one undo step,
     /// so dragging a color picker or a slider is undone in one go.
     @ObservationIgnored private var lastCoalesceKey: String?
+
+    /// Identifies the file across saves, so its layout can be remembered on this Mac.
+    /// Copies of a file share it.
+    @ObservationIgnored private(set) var documentID = UUID()
+    /// The window's layout. Views read it when they appear and report changes with
+    /// `updateViewState`; it isn't observed, so scrolling the canvas redraws nothing else.
+    @ObservationIgnored private(set) var viewState = ViewState()
+    /// Goes up each time a file is loaded, so the window can rebuild with its layout.
+    private(set) var loadGeneration = 0
+    /// Where layouts are remembered: the app's settings, or a scratch store in tests.
+    @ObservationIgnored let settings: UserDefaults
+    @ObservationIgnored private var rememberTask: Task<Void, Never>?
     @ObservationIgnored private var lastCoalesceTime: Date = .distantPast
     static let coalesceWindow: TimeInterval = 1.0
 
-    init(artboards: [Artboard] = [.sample]) {
+    init(artboards: [Artboard] = [.sample], settings: UserDefaults = .standard) {
+        self.settings = settings
         let page = Page(name: "Page 1", artboards: artboards)
         pages = [page]
         currentPageID = page.id
     }
 
-    /// A new, untitled design: one page with one empty frame.
-    static func untitled() -> DesignDocument {
-        DesignDocument(artboards: [
+    /// A new, untitled design: one page with one empty frame, laid out like the last
+    /// layout set by hand.
+    static func untitled(settings: UserDefaults = .standard) -> DesignDocument {
+        let document = DesignDocument(artboards: [
             Artboard(name: "Frame 1", origin: CGPoint(x: 60, y: 80), size: CGSize(width: 800, height: 600), layers: [])
-        ])
+        ], settings: settings)
+        document.viewState = ViewState.newFileDefault(in: settings)
+        return document
+    }
+
+    /// Changes the window's layout and remembers it for this file. With `makeDefault`,
+    /// for a change made by hand, the settings that changed also become new files' layout.
+    func updateViewState(makeDefault: Bool, _ change: (inout ViewState) -> Void) {
+        var new = viewState
+        change(&new)
+        guard new != viewState else { return }
+        let old = viewState
+        viewState = new
+        if makeDefault {
+            new.copyingLayoutChanges(from: old, into: .newFileDefault(in: settings))
+                .saveAsNewFileDefault(in: settings)
+        }
+        // Scrolling changes it many times a second, so it's written once things settle.
+        rememberTask?.cancel()
+        rememberTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.rememberViewState()
+        }
+    }
+
+    /// Writes this file's layout to the app's settings now.
+    func rememberViewState() {
+        viewState.remember(for: documentID, in: settings)
     }
 
     /// Replaces everything with a saved file's contents and clears the selection.
@@ -205,6 +247,13 @@ final class DesignDocument {
             UUID(uuidString: key).map { ($0, asset) }
         })
         currentPageID = file.pages.contains { $0.id == file.currentPageID } ? file.currentPageID : file.pages[0].id
+        // The layout last used on this Mac, else the one saved in the file, else the default.
+        // Files from before layouts were saved get an ID when they're next saved.
+        documentID = file.documentID ?? UUID()
+        viewState = ViewState.remembered(for: documentID, in: settings)
+            ?? file.viewState
+            ?? ViewState.newFileDefault(in: settings)
+        loadGeneration += 1
         selection = nil
         lastCoalesceKey = nil
     }

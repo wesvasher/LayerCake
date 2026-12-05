@@ -6,7 +6,7 @@ import SwiftUI
 /// A point on the content at `p` appears on screen at `p * zoom + pan`. Kept separate
 /// from the view so the math can be tested. The pan has no limits, so the canvas
 /// extends forever in every direction.
-struct CanvasViewport: Equatable {
+struct CanvasViewport: Equatable, Codable, Sendable {
     var pan: CGSize = .zero
     var zoom: CGFloat = 1
 

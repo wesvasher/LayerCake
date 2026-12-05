@@ -5,11 +5,23 @@ import SwiftUI
 /// Layers live in the floating `LayersPanel` over the canvas instead.
 struct DocumentSidebar: View {
     let document: DesignDocument
+    /// The Pages height the window opened with, from the file's layout.
+    @State private var initialPagesHeight: CGFloat
+
+    init(document: DesignDocument) {
+        self.document = document
+        _initialPagesHeight = State(initialValue: document.viewState.pagesHeight)
+    }
 
     var body: some View {
         VSplitView {
             PagesSection(document: document)
-                .frame(minHeight: 100, idealHeight: 200)
+                .frame(minHeight: 100, idealHeight: initialPagesHeight)
+                // Dragging the divider sets this file's Pages height and new files'.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                    guard height > 0 else { return }
+                    document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.pagesHeight = height }
+                }
             FramesSection(document: document)
                 .frame(minHeight: 150)
         }

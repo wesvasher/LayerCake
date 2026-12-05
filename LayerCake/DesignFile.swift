@@ -19,6 +19,10 @@ struct DesignFile: Codable, Sendable, Equatable {
     var currentPageID: Page.ID
     /// Images by ID (as text, so they save as a JSON object). Missing in version 1.
     var images: [String: ImageAsset]? = nil
+    /// Identifies the file across saves. Missing in older files.
+    var documentID: UUID? = nil
+    /// The window's layout when it was saved. Missing in older files.
+    var viewState: ViewState? = nil
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -54,11 +58,14 @@ extension DesignDocument: @MainActor Document {
     var file: DesignFile {
         let used = Set(pages.flatMap(\.artboards).flatMap(\.layers).compactMap(\.imageID))
         let saved = images.filter { used.contains($0.key) }
-        guard !saved.isEmpty else { return DesignFile(version: 1, pages: pages, currentPageID: currentPageID) }
         return DesignFile(
+            // Version 1 apps can open files without images.
+            version: saved.isEmpty ? 1 : DesignFile.currentVersion,
             pages: pages,
             currentPageID: currentPageID,
-            images: Dictionary(uniqueKeysWithValues: saved.map { ($0.key.uuidString, $0.value) })
+            images: saved.isEmpty ? nil : Dictionary(uniqueKeysWithValues: saved.map { ($0.key.uuidString, $0.value) }),
+            documentID: documentID,
+            viewState: viewState
         )
     }
 

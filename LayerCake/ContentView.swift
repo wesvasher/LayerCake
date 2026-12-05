@@ -3,8 +3,31 @@ import SwiftUI
 struct ContentView: View {
     /// The design shown in this window, one per file.
     let document: DesignDocument
-    @State private var sidebarVisibility = NavigationSplitViewVisibility.all
-    @State private var showInspector = true
+
+    var body: some View {
+        // Rebuilt when a file loads, so the window takes on that file's layout.
+        DocumentWindow(document: document)
+            .id(document.loadGeneration)
+    }
+}
+
+/// A file's window: the sidebar, the canvas and the inspector. It opens with the
+/// file's saved layout, and every change to the layout is saved back to the file.
+/// Changes made by hand also become the layout new files open with.
+struct DocumentWindow: View {
+    let document: DesignDocument
+    @State private var sidebarVisibility: NavigationSplitViewVisibility
+    @State private var showInspector: Bool
+    /// The layout the window opened with, for the panels' starting widths.
+    @State private var initialLayout: ViewState
+
+    init(document: DesignDocument) {
+        self.document = document
+        let layout = document.viewState
+        _initialLayout = State(initialValue: layout)
+        _sidebarVisibility = State(initialValue: layout.showSidebar ? .all : .detailOnly)
+        _showInspector = State(initialValue: layout.showInspector)
+    }
     /// What dragging on the canvas does.
     @State private var tool = CanvasTool.move
     @Environment(\.undoManager) private var undoManager
@@ -13,12 +36,22 @@ struct ContentView: View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             DocumentSidebar(document: document)
                 // Narrow enough to tuck away, wide enough that names still show.
-                .navigationSplitViewColumnWidth(min: 120, ideal: 400, max: 2000)
+                .navigationSplitViewColumnWidth(min: 120, ideal: initialLayout.sidebarWidth, max: 2000)
+                // A width dragged by hand also becomes new files' width. Widths seen while
+                // hidden, or mid-animation as it hides, aren't saved.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                    guard width >= 120, sidebarVisibility != .detailOnly else { return }
+                    document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.sidebarWidth = width }
+                }
         } detail: {
             CanvasView(document: document, tool: $tool)
                 .inspector(isPresented: $showInspector) {
                     InspectorView(document: document)
-                        .inspectorColumnWidth(min: 220, ideal: 260)
+                        .inspectorColumnWidth(min: 220, ideal: initialLayout.inspectorWidth)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                            guard width >= 220, showInspector else { return }
+                            document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.inspectorWidth = width }
+                        }
                 }
                 .toolbar {
                     // Pinned to the right of the window's top bar.
@@ -45,6 +78,12 @@ struct ContentView: View {
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
         .background { KeyDownReader(handler: handleKey) }
+        .onChange(of: sidebarVisibility) { _, visibility in
+            document.updateViewState(makeDefault: true) { $0.showSidebar = visibility != .detailOnly }
+        }
+        .onChange(of: showInspector) { _, shown in
+            document.updateViewState(makeDefault: true) { $0.showInspector = shown }
+        }
         // View → Hide/Show Sidebars (⌘.)
         .focusedSceneValue(\.toggleSidebars, ToggleSidebarsAction(anyShown: anySidebarShown) {
             withAnimation { toggleSidebars() }
@@ -101,7 +140,8 @@ struct CanvasView: View {
     /// What dragging on the canvas does.
     @Binding var tool: CanvasTool
 
-    @State private var viewport = CanvasViewport()
+    /// Where the canvas is scrolled and zoomed. Opens where the file was left.
+    @State private var viewport: CanvasViewport
     /// The pan when the current middle-button drag began.
     @State private var panStart: CGSize?
     /// The artboard whose label the pointer is over.
@@ -110,11 +150,20 @@ struct CanvasView: View {
     @State private var frameResizeOrigin: Artboard?
     /// The artboard as it was when the current label drag began.
     @State private var frameMoveOrigin: Artboard?
+    /// A shape drag under way: its frame, drawn on top so the shapes show outside it,
+    /// and the frame they'd go into if let go now, which gets a highlight.
+    @State private var shapeMove: ShapeMove?
     /// Where the floating Layers panel sits, so canvas scrolling leaves it alone.
     @State private var layersPanelFrame = CGRect.null
     @Environment(\.undoManager) private var undoManager
 
     private static let space = "canvas"
+
+    init(document: DesignDocument, tool: Binding<CanvasTool>) {
+        _document = Bindable(document)
+        _tool = tool
+        _viewport = State(initialValue: document.viewState.viewport ?? CanvasViewport())
+    }
 
     var body: some View {
         Color(nsColor: .underPageBackgroundColor)
@@ -159,6 +208,10 @@ struct CanvasView: View {
                     }
             }
             .coordinateSpace(.named(Self.space))
+            // Saved with this file only; new files open at 100%.
+            .onChange(of: viewport) { _, viewport in
+                document.updateViewState(makeDefault: false) { $0.viewport = viewport }
+            }
             // Image files dragged in from Finder land where they're dropped: in the frame
             // under the pointer, or in new frames of their own on empty canvas.
             .dropDestination(for: URL.self) { urls, location in
@@ -190,14 +243,18 @@ struct CanvasView: View {
             ForEach(document.artboards) { artboard in
                 artboardWithLabel(artboard)
                     .offset(x: artboard.origin.x, y: artboard.origin.y)
+                    .zIndex(shapeMove?.source == artboard.id ? 1 : 0)
             }
         }
     }
 
     private func artboardWithLabel(_ artboard: Artboard) -> some View {
         let isSelected = document.selectedArtboardID == artboard.id
-        let highlight: FrameHighlight = isSelected ? .selected : (hoveredArtboardID == artboard.id ? .hovered : .none)
-        return ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight)
+        let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
+        let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
+        return ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight) {
+            shapeMove = $0
+        }
             // Dragging an empty part of the frame moves the frame. Shapes have their own
             // drag, which wins over this one, so dragging a shape still moves just the shape.
             .gesture(frameMoveGesture(for: artboard))
@@ -310,6 +367,13 @@ enum FrameHighlight {
     case selected
 }
 
+/// A shape drag on the canvas: the frame the shapes are in, and the frame they'd move
+/// into if let go now, if another.
+struct ShapeMove: Equatable {
+    var source: Artboard.ID
+    var target: Artboard.ID?
+}
+
 struct ArtboardView: View {
     let artboard: Artboard
     let document: DesignDocument
@@ -317,6 +381,8 @@ struct ArtboardView: View {
     let zoom: CGFloat
     /// The blue border for a hovered label or a selected frame.
     var highlight: FrameHighlight = .none
+    /// Told where a shape drag is going while it's under way, and nil when it ends.
+    var onShapeMove: (ShapeMove?) -> Void = { _ in }
     @Environment(\.undoManager) private var undoManager
 
     /// The layer as it was when the current resize began.
@@ -328,6 +394,8 @@ struct ArtboardView: View {
     /// Every shape the current move is moving, as it was when the move began.
     /// For an ⌥-drag these are the copies.
     @State private var moveOrigins: [Layer] = []
+    /// The shapes and groups the current move is moving: the selection, or its copies.
+    @State private var movedItems: Set<UUID> = []
     /// How the document looked before the current move, for its undo step.
     @State private var moveBefore: DesignDocument.StructureSnapshot?
     /// Whether the current move is an ⌥-drag that made copies.
@@ -370,7 +438,8 @@ struct ArtboardView: View {
             DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
         }
         .frame(width: artboard.size.width, height: artboard.size.height)
-        .clipped()
+        // Shapes being dragged show outside the frame, on their way to another one.
+        .clipShape(Rectangle().inset(by: moveOrigins.isEmpty ? 0 : -100_000))
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
         .overlay {
             if highlight != .none {
@@ -450,6 +519,7 @@ struct ArtboardView: View {
                         isDuplicating = true
                     }
                     moveBefore = before
+                    movedItems = Set(items)
                     // Read the document, not `artboard`, which doesn't have the copies yet.
                     let current = document.artboard(withID: artboard.id) ?? artboard
                     moveOrigins = current.layers.filter { layer in
@@ -494,8 +564,28 @@ struct ArtboardView: View {
             .onEnded { _ in endDrag() }
     }
 
+    /// The frame the moving shapes would go into if let go now: the topmost one under
+    /// their middle, when that's another frame. Nil while they're over their own frame
+    /// or empty canvas.
+    private func moveTarget() -> Artboard.ID? {
+        guard !moveOrigins.isEmpty, let current = document.artboard(withID: artboard.id) else { return nil }
+        let moving = Set(moveOrigins.map(\.id))
+        let frames = current.layers.filter { moving.contains($0.id) }.map(\.frame)
+        guard let first = frames.first else { return nil }
+        let bounds = frames.dropFirst().reduce(first) { $0.union($1) }
+        let middle = CGPoint(x: current.origin.x + bounds.midX, y: current.origin.y + bounds.midY)
+        let target = document.artboards.last { $0.canvasFrame.contains(middle) }
+        return target?.id == artboard.id ? nil : target?.id
+    }
+
     private func endDrag() {
         if let before = moveBefore {
+            // Let go over another frame: the shapes move into it, staying where they are
+            // on the canvas, in the same undo step as the move.
+            if let target = moveTarget() {
+                document.transferItemsLive(movedItems, to: target)
+            }
+            onShapeMove(nil)
             if isDuplicating {
                 // One undo step removes the copies, wherever they were dragged.
                 document.commitDuplicateDrag(restoring: before, undoManager: undoManager)
@@ -508,6 +598,7 @@ struct ArtboardView: View {
         dragOrigin = nil
         dragSourceID = nil
         moveOrigins = []
+        movedItems = []
         moveBefore = nil
         isDuplicating = false
         activeHandle = nil
@@ -547,6 +638,7 @@ struct ArtboardView: View {
         distances = measuring ? Snapping.distances(from: frame, moving: moving, in: artboard) : []
 
         document.moveLayersLive(moveOrigins, by: CGSize(width: frame.minX - start.minX, height: frame.minY - start.minY))
+        onShapeMove(ShapeMove(source: artboard.id, target: moveTarget()))
     }
 
     private func applyResize(_ start: Layer, handle: ResizeHandle) {

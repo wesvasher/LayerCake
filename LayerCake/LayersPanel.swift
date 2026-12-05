@@ -7,7 +7,8 @@ import SwiftUI
 /// It stays over the canvas even when both sidebars are hidden.
 struct LayersPanel: View {
     @Bindable var document: DesignDocument
-    @AppStorage("layersPanelCollapsed") private var isCollapsed = false
+    /// Collapsed to its title bar. Saved with the file, and the default for new files.
+    @State private var isCollapsed: Bool
     /// The groups whose folders are open.
     @State private var expandedGroups: Set<LayerGroup.ID> = []
     @State private var hoveredRow: UUID?
@@ -26,6 +27,11 @@ struct LayersPanel: View {
     @Environment(\.undoManager) private var undoManager
 
     static let width: CGFloat = 240
+
+    init(document: DesignDocument) {
+        _document = Bindable(document)
+        _isCollapsed = State(initialValue: document.viewState.layersPanelCollapsed)
+    }
 
     var body: some View {
         let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
@@ -47,6 +53,9 @@ struct LayersPanel: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .onChange(of: isCollapsed) { _, collapsed in
+            document.updateViewState(makeDefault: true) { $0.layersPanelCollapsed = collapsed }
+        }
     }
 
     /// "Layers" on the left, which collapses the panel when clicked, and on the right
