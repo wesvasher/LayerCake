@@ -22,26 +22,22 @@ struct ContentView: View {
                 }
                 .toolbar {
                     // Pinned to the right of the window's top bar.
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Toggle(isOn: Binding(
-                            get: { tool == .frame },
-                            set: { tool = $0 ? .frame : .move }
-                        )) {
-                            Label("Frame", systemImage: "number")
-                        }
-                        .help("Draw a frame (F)")
-
+                    ToolbarItem(placement: .primaryAction) {
                         Menu {
+                            // Turns on the frame tool, like pressing F.
+                            Button("Frame", systemImage: "number") { tool = .frame }
+                            Divider()
                             ForEach(Layer.Kind.allCases, id: \.self) { kind in
                                 Button(kind.title, systemImage: kind.systemImage) {
                                     document.addShape(kind, undoManager: undoManager)
                                 }
+                                // Shapes need a frame to go in.
+                                .disabled(document.focusedArtboardID == nil)
                             }
                         } label: {
                             Label("Add", systemImage: "plus")
                         }
-                        .help("Add a shape to the frame")
-                        .disabled(document.focusedArtboardID == nil)
+                        .help("Add a frame (F) or a shape")
                     }
                 }
         }
