@@ -2,18 +2,40 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var document = DesignDocument()
+    @State private var sidebarVisibility = NavigationSplitViewVisibility.all
+    @State private var showInspector = true
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $sidebarVisibility) {
             DocumentSidebar(document: document)
                 .navigationSplitViewColumnWidth(min: 340, ideal: 400)
         } detail: {
             CanvasView(document: document)
-                .inspector(isPresented: .constant(true)) {
+                .inspector(isPresented: $showInspector) {
                     InspectorView(document: document)
                         .inspectorColumnWidth(min: 220, ideal: 260)
                 }
         }
+        // Edit → Duplicate (⌘D) acts on this window's selected shape, and is off without one.
+        .focusedSceneValue(\.duplicateSelection, document.selectedLayerID.map { id in
+            DuplicateAction(layerID: id) { document.duplicateLayer(id, undoManager: undoManager) }
+        })
+        // View → Hide/Show Sidebars (⌘.)
+        .focusedSceneValue(\.toggleSidebars, ToggleSidebarsAction(anyShown: anySidebarShown) {
+            withAnimation { toggleSidebars() }
+        })
+    }
+
+    private var anySidebarShown: Bool {
+        sidebarVisibility != .detailOnly || showInspector
+    }
+
+    /// Hides both sidebars if either is showing, otherwise shows both.
+    private func toggleSidebars() {
+        let show = !anySidebarShown
+        sidebarVisibility = show ? .all : .detailOnly
+        showInspector = show
     }
 }
 
@@ -30,7 +52,11 @@ struct CanvasView: View {
     @State private var frameResizeOrigin: Artboard?
     /// The artboard as it was when the current label drag began.
     @State private var frameMoveOrigin: Artboard?
+    /// Where the floating Layers panel sits, so canvas scrolling leaves it alone.
+    @State private var layersPanelFrame = CGRect.null
     @Environment(\.undoManager) private var undoManager
+
+    private static let space = "canvas"
 
     var body: some View {
         Color(nsColor: .underPageBackgroundColor)
@@ -57,6 +83,15 @@ struct CanvasView: View {
                     .padding(10)
                     .allowsHitTesting(false)
             }
+            // Layers float over the canvas's left edge, whichever sidebars are showing.
+            .overlay(alignment: .topLeading) {
+                LayersPanel(document: document)
+                    .padding(8)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+                        layersPanelFrame = $0.insetBy(dx: 8, dy: 8)
+                    }
+            }
+            .coordinateSpace(.named(Self.space))
             .background {
                 PointerEventReader(
                     onDragBegan: { panStart = viewport.pan },
@@ -67,7 +102,9 @@ struct CanvasView: View {
                     onScroll: { scroll in viewport = viewport.scrolled(scroll) },
                     onMagnify: { magnification, location in
                         viewport = viewport.zoomed(by: 1 + magnification, around: location)
-                    }
+                    },
+                    // Scrolling the Layers list shouldn't move the canvas.
+                    ignoredRect: layersPanelFrame
                 )
             }
     }
@@ -208,6 +245,11 @@ struct ArtboardView: View {
     @State private var dragOrigin: Layer?
     /// The handle being dragged, or nil when the drag moves the whole layer.
     @State private var activeHandle: ResizeHandle?
+    /// The layer the current move started on. For an ⌥-drag this is the original,
+    /// while `dragOrigin` is the copy being moved.
+    @State private var dragSourceID: Layer.ID?
+    /// How the document looked before an ⌥-drag made its copy, for its undo step.
+    @State private var duplicateBefore: DesignDocument.StructureSnapshot?
     /// How far the pointer has moved in the current drag, in screen points.
     @State private var dragTranslation: CGSize = .zero
     /// Lines the dragged layer has snapped to (any drag without ⌘).
@@ -261,13 +303,21 @@ struct ArtboardView: View {
 
     /// Drags a layer, updating it live and recording a single undo step on release.
     /// Snaps by default; hold ⌘ to move freely, and ⇧ to see the distances around it.
+    /// Holding ⌥ as the drag starts drags a copy instead, placed directly above the original.
     private func moveGesture(for layer: Layer) -> some Gesture {
         // Global space: the layer moves under the pointer, so its local space would shift mid-drag.
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
-                if dragOrigin?.id != layer.id {
-                    dragOrigin = layer
-                    document.selectedLayerID = layer.id
+                if dragSourceID != layer.id {
+                    dragSourceID = layer.id
+                    if NSEvent.modifierFlags.contains(.option),
+                       let (copy, before) = document.beginDuplicateDrag(layer.id) {
+                        dragOrigin = copy
+                        duplicateBefore = before
+                    } else {
+                        dragOrigin = layer
+                        document.selectedLayerID = layer.id
+                    }
                 }
                 dragTranslation = value.translation
                 applyDrag()
@@ -308,11 +358,16 @@ struct ArtboardView: View {
     }
 
     private func endDrag() {
-        if let start = dragOrigin {
+        if let before = duplicateBefore {
+            // One undo step removes the copy, wherever it was dragged.
+            document.commitDuplicateDrag(restoring: before, undoManager: undoManager)
+        } else if let start = dragOrigin {
             let action = activeHandle == nil ? "Move Layer" : "Resize Layer"
             document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
         }
         dragOrigin = nil
+        dragSourceID = nil
+        duplicateBefore = nil
         activeHandle = nil
         guides = []
         distances = []

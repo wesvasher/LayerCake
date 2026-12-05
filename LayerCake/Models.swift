@@ -189,6 +189,48 @@ final class DesignDocument {
         return artboard.id
     }
 
+    /// How far a duplicate sits from its original, down and to the right.
+    static let duplicateOffset = CGSize(width: 10, height: 10)
+
+    /// Copies a layer onto the same artboard, offset by `duplicateOffset`, directly
+    /// above the original in the stacking order, and selects the copy.
+    @discardableResult
+    func duplicateLayer(_ id: Layer.ID, undoManager: UndoManager?) -> Layer.ID? {
+        guard let (p, a, l) = locate(layer: id) else { return nil }
+        let original = pages[p].artboards[a].layers[l]
+        let copy = Layer(
+            name: original.name,
+            kind: original.kind,
+            frame: original.frame.offsetBy(dx: Self.duplicateOffset.width, dy: Self.duplicateOffset.height),
+            fill: original.fill
+        )
+        changeStructure(actionName: "Duplicate", undoManager: undoManager) {
+            // Later layers draw on top, so the next index is directly above the original.
+            pages[p].artboards[a].layers.insert(copy, at: l + 1)
+            selectedLayerID = copy.id
+        }
+        return copy.id
+    }
+
+    /// Starts an ⌥-drag: puts an exact copy of a layer directly above it and selects
+    /// the copy, without recording undo, so the drag can move the copy. Finish with
+    /// `commitDuplicateDrag(restoring:undoManager:)`, which makes the whole thing one undo step.
+    func beginDuplicateDrag(_ id: Layer.ID) -> (copy: Layer, before: StructureSnapshot)? {
+        guard let (p, a, l) = locate(layer: id) else { return nil }
+        let before = snapshot
+        let original = pages[p].artboards[a].layers[l]
+        let copy = Layer(name: original.name, kind: original.kind, frame: original.frame, fill: original.fill)
+        pages[p].artboards[a].layers.insert(copy, at: l + 1)
+        selectedLayerID = copy.id
+        return (copy, before)
+    }
+
+    /// Records one undo step that removes the copy an ⌥-drag made, wherever it was dragged.
+    func commitDuplicateDrag(restoring before: StructureSnapshot, undoManager: UndoManager?) {
+        lastCoalesceKey = nil
+        registerUndo(restoringStructure: before, actionName: "Duplicate", undoManager: undoManager)
+    }
+
     /// "Page 3" when "Page 1" and "Page 2" exist: one more than the highest number in use.
     static func nextName(_ base: String, existing: [String]) -> String {
         let numbers = existing.compactMap { name -> Int? in
@@ -201,14 +243,31 @@ final class DesignDocument {
     /// Makes a change to pages or artboards as one undo step that puts back every page,
     /// the current page and the selection exactly as they were.
     private func changeStructure(actionName: String, undoManager: UndoManager?, _ change: () -> Void) {
-        let before = (pages, currentPageID, selection)
+        let before = snapshot
         change()
         lastCoalesceKey = nil
         registerUndo(restoringStructure: before, actionName: actionName, undoManager: undoManager)
     }
 
+    /// Every page, the current page and the selection, for undoing structural changes.
+    struct StructureSnapshot {
+        var pages: [Page]
+        var currentPageID: Page.ID
+        var selection: Selection?
+    }
+
+    var snapshot: StructureSnapshot {
+        StructureSnapshot(pages: pages, currentPageID: currentPageID, selection: selection)
+    }
+
+    private func restore(_ state: StructureSnapshot) {
+        pages = state.pages
+        currentPageID = state.currentPageID
+        selection = state.selection
+    }
+
     private func registerUndo(
-        restoringStructure state: ([Page], Page.ID, Selection?),
+        restoringStructure state: StructureSnapshot,
         actionName: String,
         undoManager: UndoManager?
     ) {
@@ -216,8 +275,8 @@ final class DesignDocument {
         undoManager.registerUndo(withTarget: self) { document in
             MainActor.assumeIsolated {
                 document.lastCoalesceKey = nil
-                let current = (document.pages, document.currentPageID, document.selection)
-                (document.pages, document.currentPageID, document.selection) = state
+                let current = document.snapshot
+                document.restore(state)
                 document.registerUndo(restoringStructure: current, actionName: actionName, undoManager: undoManager)
             }
         }

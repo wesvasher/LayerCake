@@ -637,3 +637,82 @@ struct PageTests {
         #expect(document.focusedArtboardID == first.id)
     }
 }
+
+@MainActor
+struct DuplicateTests {
+    @Test func duplicateIsOffsetAboveTheOriginalAndSelected() throws {
+        let document = DesignDocument()
+        let original = document.artboards[0].layers[0]
+
+        let id = try #require(document.duplicateLayer(original.id, undoManager: nil))
+        let layers = document.artboards[0].layers
+        #expect(layers.count == 3)
+        // Directly after the original in the array, so drawn directly above it.
+        #expect(layers.firstIndex { $0.id == id } == 1)
+        let copy = layers[1]
+        #expect(copy.id != original.id)
+        #expect(copy.name == original.name)
+        #expect(copy.kind == original.kind)
+        #expect(copy.fill == original.fill)
+        #expect(copy.frame == original.frame.offsetBy(dx: 10, dy: 10))
+        #expect(document.selectedLayerID == id)
+    }
+
+    @Test func duplicateUndoesInOneStep() {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let before = document.artboards[0].layers
+        let original = before[1]
+        document.selectedLayerID = original.id
+
+        undo.beginUndoGrouping()
+        document.duplicateLayer(original.id, undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(undo.undoActionName == "Duplicate")
+
+        undo.undo()
+        #expect(document.artboards[0].layers == before)
+        #expect(document.selectedLayerID == original.id)
+    }
+}
+
+@MainActor
+struct DuplicateDragTests {
+    @Test func optionDragCopyStartsOnTheOriginalDirectlyAboveIt() throws {
+        let document = DesignDocument()
+        let original = document.artboards[0].layers[0]
+
+        let (copy, _) = try #require(document.beginDuplicateDrag(original.id))
+        let layers = document.artboards[0].layers
+        #expect(layers.map(\.id) == [original.id, copy.id, layers[2].id])
+        #expect(copy.frame == original.frame)
+        #expect(document.selectedLayerID == copy.id)
+    }
+
+    @Test func movingTheCopyLeavesTheOriginalAndUndoesInOneStep() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let before = document.artboards[0].layers
+        let original = before[1]
+        document.selectedLayerID = original.id
+
+        undo.beginUndoGrouping()
+        let (copy, snapshot) = try #require(document.beginDuplicateDrag(original.id))
+        for step in 1...5 {
+            document.updateLayerLive(copy.id) { $0.frame.origin.x = original.frame.minX + CGFloat(step * 20) }
+        }
+        document.commitDuplicateDrag(restoring: snapshot, undoManager: undo)
+        undo.endUndoGrouping()
+
+        #expect(document.layer(withID: original.id) == original)
+        #expect(document.layer(withID: copy.id)?.frame.minX == original.frame.minX + 100)
+        #expect(undo.undoActionName == "Duplicate")
+
+        undo.undo()
+        #expect(document.artboards[0].layers == before)
+        #expect(document.selectedLayerID == original.id)
+        #expect(!undo.canUndo)
+    }
+}

@@ -1,23 +1,23 @@
 import SwiftUI
 
-/// The left sidebar: Pages on top, and Layers below with the current page's
-/// frames on the left and the chosen frame's layers on the right.
+/// The left sidebar: Pages on top and the current page's Frames below.
 /// Drag the divider between the two sections to share the height differently.
+/// Layers live in the floating `LayersPanel` over the canvas instead.
 struct DocumentSidebar: View {
     let document: DesignDocument
 
     var body: some View {
         VSplitView {
             PagesSection(document: document)
-                .frame(minHeight: 100, idealHeight: 170)
-            LayersSection(document: document)
-                .frame(minHeight: 200)
+                .frame(minHeight: 100, idealHeight: 200)
+            FramesSection(document: document)
+                .frame(minHeight: 150)
         }
     }
 }
 
 /// A sidebar section or column title, with an optional + button.
-private struct SidebarHeader: View {
+struct SidebarHeader: View {
     let title: String
     var addHelp: String? = nil
     var add: (() -> Void)? = nil
@@ -107,27 +107,12 @@ private struct PagesSection: View {
     }
 }
 
-/// Two columns: the current page's frames, and the layers in the frame that's
-/// selected (or holds the selected layer, or else the first frame).
-private struct LayersSection: View {
-    @Bindable var document: DesignDocument
+/// The current page's frames. Click one to select it; + adds a frame.
+private struct FramesSection: View {
+    let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
-        VStack(spacing: 0) {
-            SidebarHeader(title: "Layers")
-            Divider()
-            HStack(spacing: 0) {
-                framesColumn
-                    .frame(minWidth: 140, maxWidth: .infinity)
-                Divider()
-                layersColumn
-                    .frame(minWidth: 140, maxWidth: .infinity)
-            }
-        }
-    }
-
-    private var framesColumn: some View {
         VStack(spacing: 0) {
             SidebarHeader(title: "Frames", addHelp: "New Frame") {
                 document.addArtboard(undoManager: undoManager)
@@ -141,27 +126,11 @@ private struct LayersSection: View {
             .listStyle(.sidebar)
             .overlay {
                 if document.artboards.isEmpty {
-                    emptyNote("No frames on this page. Click + to add one.")
-                }
-            }
-        }
-    }
-
-    private var layersColumn: some View {
-        let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
-        return VStack(spacing: 0) {
-            SidebarHeader(title: artboard?.name ?? "Layers")
-            List(selection: $document.selectedLayerID) {
-                // Topmost first, like the canvas's stacking order read from the top.
-                ForEach(artboard?.layers.reversed() ?? []) { layer in
-                    Label(layer.name, systemImage: layer.kind == .rectangle ? "rectangle" : "circle")
-                        .tag(layer.id)
-                }
-            }
-            .listStyle(.sidebar)
-            .overlay {
-                if let artboard, artboard.layers.isEmpty {
-                    emptyNote("No layers in this frame.")
+                    Text("No frames on this page. Click + to add one.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding()
                 }
             }
         }
@@ -174,13 +143,5 @@ private struct LayersSection: View {
             get: { document.selection == nil ? nil : document.focusedArtboardID },
             set: { document.selectedArtboardID = $0 }
         )
-    }
-
-    private func emptyNote(_ text: String) -> some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding()
     }
 }

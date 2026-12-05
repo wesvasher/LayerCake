@@ -19,6 +19,9 @@ struct PointerEventReader: NSViewRepresentable {
     /// A trackpad pinch: the change in magnification (0.1 is 10% larger) and the pointer's position.
     /// Left nil, pinches pass through untouched.
     var onMagnify: ((CGFloat, CGPoint) -> Void)? = nil
+    /// A part of the view, in its own coordinates, where scrolls, pinches and middle-button
+    /// presses are left alone, such as a panel floating over it.
+    var ignoredRect: CGRect = .null
 
     func makeNSView(context: Context) -> ReaderView {
         let view = ReaderView()
@@ -37,6 +40,7 @@ struct PointerEventReader: NSViewRepresentable {
         view.onDragEnded = onDragEnded
         view.onScroll = onScroll
         view.onMagnify = onMagnify
+        view.ignoredRect = ignoredRect
     }
 
     final class ReaderView: NSView {
@@ -46,6 +50,7 @@ struct PointerEventReader: NSViewRepresentable {
         var onDragEnded: () -> Void = {}
         var onScroll: ((CanvasScroll) -> Void)?
         var onMagnify: ((CGFloat, CGPoint) -> Void)?
+        var ignoredRect: CGRect = .null
 
         private var monitor: Any?
         private var dragStart: CGPoint?
@@ -86,10 +91,12 @@ struct PointerEventReader: NSViewRepresentable {
         private func handle(_ event: NSEvent) -> Bool {
             guard event.window === window else { return false }
             let point = convert(event.locationInWindow, from: nil)
+            // Where new scrolls, pinches and presses count. A drag already under way keeps going.
+            let watched = bounds.contains(point) && !ignoredRect.contains(point)
 
             switch event.type {
             case .scrollWheel:
-                guard let onScroll, bounds.contains(point) else { return false }
+                guard let onScroll, watched else { return false }
                 onScroll(CanvasScroll(
                     deltaX: event.scrollingDeltaX,
                     deltaY: event.scrollingDeltaY,
@@ -98,11 +105,11 @@ struct PointerEventReader: NSViewRepresentable {
                 ))
                 return true
             case .magnify:
-                guard let onMagnify, bounds.contains(point) else { return false }
+                guard let onMagnify, watched else { return false }
                 onMagnify(event.magnification, point)
                 return true
             case .otherMouseDown where event.buttonNumber == Self.middleButton:
-                guard bounds.contains(point) else { return false }
+                guard watched else { return false }
                 dragStart = point
                 dragCursor.push()
                 onDragBegan()
