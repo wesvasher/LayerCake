@@ -15,6 +15,8 @@ struct LayersPanel: View {
     @State private var selectionAnchor: UUID?
     /// The items being dragged in the list.
     @State private var dragging: Set<UUID> = []
+    /// Where the pointer is during a row drag, in the list's own points.
+    @State private var dragLocation: CGPoint?
     /// The row a drag is over, and which part of it.
     @State private var dropTarget: (row: UUID, zone: LayerRow.DropZone)?
     @Environment(\.undoManager) private var undoManager
@@ -41,37 +43,67 @@ struct LayersPanel: View {
         .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
     }
 
+    /// "Layers" on the left, which collapses the panel when clicked, and on the right
+    /// a menu button naming the frame whose layers are listed, to switch to another.
     private func titleBar(frameName: String?) -> some View {
-        Button {
-            withAnimation(.snappy(duration: 0.2)) { isCollapsed.toggle() }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                Text("Layers")
-                    .font(.subheadline.weight(.semibold))
-                if let frameName {
-                    Text(frameName)
-                        .font(.subheadline)
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { isCollapsed.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    Text("Layers")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
                 }
-                Spacer()
+                .padding(.leading, 12)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help(isCollapsed ? "Show Layers" : "Collapse Layers")
+
+            if let frameName {
+                frameMenu(frameName)
+                    .padding(.trailing, 6)
+            }
         }
-        .buttonStyle(.plain)
-        .help(isCollapsed ? "Show Layers" : "Collapse Layers")
     }
+
+    /// Lists every frame on the page; choosing one selects it and shows its layers.
+    private func frameMenu(_ frameName: String) -> some View {
+        Menu {
+            Picker("Frame", selection: Binding(
+                get: { document.focusedArtboardID },
+                set: { if let id = $0 { document.selectedArtboardID = id } }
+            )) {
+                ForEach(document.artboards) { artboard in
+                    Label(artboard.name, systemImage: Self.frameSymbol)
+                        .tag(Optional(artboard.id))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            FrameMenuLabel(name: frameName)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Show another frame's layers")
+    }
+
+    /// The symbol for a frame, like Figma's.
+    static let frameSymbol = "number"
 
     private func layerList(_ artboard: Artboard?) -> some View {
         let rows = artboard.map { LayerRowItem.rows(for: $0.tree, expanded: expandedGroups) } ?? []
-        return ScrollView {
-            LazyVStack(spacing: 0) {
+        return VStack(spacing: 0) {
+            VStack(spacing: 0) {
                 ForEach(rows) { row in
                     LayerRow(
                         row: row,
@@ -90,18 +122,19 @@ struct LayersPanel: View {
                     .onHover { inside in
                         if inside { hoveredRow = row.id } else if hoveredRow == row.id { hoveredRow = nil }
                     }
-                    .onDrag {
-                        dragging = document.selectedItemIDs.contains(row.id) ? document.selectedItemIDs : [row.id]
-                        return NSItemProvider(object: row.id.uuidString as NSString)
-                    }
-                    .onDrop(of: [.text], delegate: LayerRowDropDelegate(
-                        row: row,
-                        isExpanded: expandedGroups.contains(row.id),
-                        target: $dropTarget,
-                        perform: { zone in drop(on: row, zone: zone) }
-                    ))
-                    // Outside the drag source, which would otherwise swallow the click.
                     .onTapGesture { select(row, in: rows) }
+                    // Rows are dragged with a plain gesture rather than system drag and drop,
+                    // which would take the mouse from the arrow, padlock and eye buttons.
+                    .gesture(rowDrag(for: row, in: rows))
+                }
+            }
+            .coordinateSpace(.named(Self.rowSpace))
+            // What's being dragged follows the pointer.
+            .overlay(alignment: .topLeading) {
+                if !dragging.isEmpty, let location = dragLocation {
+                    dragBadge
+                        .offset(x: location.x + 12, y: location.y + 6)
+                        .allowsHitTesting(false)
                 }
             }
             .padding(.vertical, 4)
@@ -157,11 +190,64 @@ struct LayersPanel: View {
         }
     }
 
-    /// Moves the dragged rows to where they were dropped. Dragging a selected row
-    /// brings the rest of the selection with it.
-    private func drop(on row: LayerRowItem, zone: LayerRow.DropZone) -> Bool {
-        defer { dragging = []; dropTarget = nil }
-        guard !dragging.isEmpty else { return false }
+    private static let rowSpace = "layerRows"
+
+    /// Drags rows up or down to restack them, or onto a group's row to put them inside.
+    /// Dragging a selected row brings the rest of the selection with it.
+    private func rowDrag(for row: LayerRowItem, in rows: [LayerRowItem]) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.rowSpace))
+            .onChanged { value in
+                if dragging.isEmpty {
+                    dragging = document.selectedItemIDs.contains(row.id) ? document.selectedItemIDs : [row.id]
+                }
+                dragLocation = value.location
+                dropTarget = Self.dropTarget(at: value.location.y, in: rows)
+            }
+            .onEnded { value in
+                if let target = Self.dropTarget(at: value.location.y, in: rows),
+                   let over = rows.first(where: { $0.id == target.row }) {
+                    drop(on: over, zone: target.zone)
+                }
+                dragging = []
+                dragLocation = nil
+                dropTarget = nil
+            }
+    }
+
+    /// The row under a point `y` points down the list, and which part of it: the top or
+    /// bottom part for between rows, or the middle third of a group's row for inside it.
+    /// Above the first row counts as above it; below the last, below it.
+    static func dropTarget(at y: CGFloat, in rows: [LayerRowItem]) -> (row: UUID, zone: LayerRow.DropZone)? {
+        guard !rows.isEmpty else { return nil }
+        let h = LayerRow.height
+        let index = min(max(Int((y / h).rounded(.down)), 0), rows.count - 1)
+        let row = rows[index]
+        let within = y - CGFloat(index) * h
+        let zone: LayerRow.DropZone
+        if row.childCount != nil {
+            zone = within < h / 3 ? .above : (within > h * 2 / 3 ? .below : .into)
+        } else {
+            zone = within < h / 2 ? .above : .below
+        }
+        return (row.id, zone)
+    }
+
+    /// A small label for what's being dragged: its name, or how many items.
+    private var dragBadge: some View {
+        let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
+        let name = dragging.count == 1 ? dragging.first.flatMap { artboard?.tree.node(withID: $0)?.name } : nil
+        return Text(name ?? "\(dragging.count) layers")
+            .font(.system(size: LayerRow.fontSize))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+            .fixedSize()
+    }
+
+    /// Moves the dragged rows to where they were dropped.
+    private func drop(on row: LayerRowItem, zone: LayerRow.DropZone) {
+        guard !dragging.isEmpty else { return }
         let (parent, index): (LayerGroup.ID?, Int)
         switch zone {
         // The list runs topmost first, so above a row is one higher in its group.
@@ -174,7 +260,6 @@ struct LayersPanel: View {
         }
         document.moveItems(dragging, into: parent, at: index, undoManager: undoManager)
         if let parent { expandedGroups.insert(parent) }
-        return true
     }
 }
 
@@ -337,33 +422,31 @@ struct LayerRow: View {
     }
 }
 
-/// Works out where over a row a drag is: the top or bottom part for between rows,
-/// or the middle of a group's row for inside it.
-struct LayerRowDropDelegate: DropDelegate {
-    let row: LayerRowItem
-    let isExpanded: Bool
-    @Binding var target: (row: UUID, zone: LayerRow.DropZone)?
-    let perform: (LayerRow.DropZone) -> Bool
+/// The frame menu's button: a frame symbol, the frame's name and a down arrow,
+/// on a light background that darkens under the pointer, so it reads as clickable.
+private struct FrameMenuLabel: View {
+    let name: String
+    @State private var isHovered = false
 
-    private func zone(at y: CGFloat) -> LayerRow.DropZone {
-        let h = LayerRow.height
-        if row.childCount != nil {
-            // Groups take drops in their middle third.
-            return y < h / 3 ? .above : (y > h * 2 / 3 ? .below : .into)
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: LayersPanel.frameSymbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(name)
+                .font(.subheadline)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 110, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.secondary)
         }
-        return y < h / 2 ? .above : .below
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        target = (row.id, zone(at: info.location.y))
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        if target?.row == row.id { target = nil }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        perform(zone(at: info.location.y))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(isHovered ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 5))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 }

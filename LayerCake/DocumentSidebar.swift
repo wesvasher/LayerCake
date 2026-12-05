@@ -119,7 +119,7 @@ private struct FramesSection: View {
             }
             List(selection: frameSelection) {
                 ForEach(document.artboards) { artboard in
-                    Label(artboard.name, systemImage: "square.dashed")
+                    Label(artboard.name, systemImage: LayersPanel.frameSymbol)
                         .tag(artboard.id)
                 }
             }
