@@ -46,7 +46,7 @@ struct CanvasView: View {
                         Text(artboard.name)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        ArtboardView(artboard: artboard, selectedLayerID: $document.selectedLayerID)
+                        ArtboardView(artboard: artboard, document: document)
                     }
                 }
             }
@@ -58,7 +58,11 @@ struct CanvasView: View {
 
 struct ArtboardView: View {
     let artboard: Artboard
-    @Binding var selectedLayerID: Layer.ID?
+    let document: DesignDocument
+    @Environment(\.undoManager) private var undoManager
+
+    /// The layer as it was when the current drag began.
+    @State private var dragOrigin: Layer?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -67,19 +71,46 @@ struct ArtboardView: View {
                 shape(for: layer)
                     .frame(width: layer.frame.width, height: layer.frame.height)
                     .overlay {
-                        if layer.id == selectedLayerID {
+                        if layer.id == document.selectedLayerID {
                             Rectangle().stroke(Color.accentColor, lineWidth: 1.5)
                         }
                     }
+                    .contentShape(Rectangle())
                     .offset(x: layer.frame.minX, y: layer.frame.minY)
-                    .onTapGesture { selectedLayerID = layer.id }
+                    .onTapGesture { document.selectedLayerID = layer.id }
+                    .gesture(moveGesture(for: layer))
             }
         }
         .frame(width: artboard.size.width, height: artboard.size.height)
         .clipped()
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
         .contentShape(Rectangle())
-        .onTapGesture { selectedLayerID = nil }
+        .onTapGesture { document.selectedLayerID = nil }
+    }
+
+    /// Drags a layer, updating it live and recording a single undo step on release.
+    private func moveGesture(for layer: Layer) -> some Gesture {
+        // Global space: the layer moves under the pointer, so its local space would shift mid-drag.
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { value in
+                if dragOrigin?.id != layer.id {
+                    dragOrigin = layer
+                    document.selectedLayerID = layer.id
+                }
+                guard let start = dragOrigin else { return }
+                document.updateLayerLive(layer.id) {
+                    $0.frame.origin = CGPoint(
+                        x: (start.frame.minX + value.translation.width).rounded(),
+                        y: (start.frame.minY + value.translation.height).rounded()
+                    )
+                }
+            }
+            .onEnded { _ in
+                if let start = dragOrigin {
+                    document.commitLiveEdit(from: start, actionName: "Move Layer", undoManager: undoManager)
+                }
+                dragOrigin = nil
+            }
     }
 
     @ViewBuilder
@@ -93,23 +124,21 @@ struct ArtboardView: View {
 
 struct InspectorView: View {
     let document: DesignDocument
-
-    private var selectedLayer: Layer? {
-        document.artboards.flatMap(\.layers).first { $0.id == document.selectedLayerID }
-    }
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         Form {
-            if let layer = selectedLayer {
+            if let layer = document.selectedLayer {
                 Section("Layer") {
-                    LabeledContent("Name", value: layer.name)
+                    TextField("Name", text: binding(layer, \.name, action: "Rename Layer", coalesce: true))
                     LabeledContent("Type", value: layer.kind.rawValue.capitalized)
+                    ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
                 }
                 Section("Frame") {
-                    LabeledContent("X", value: layer.frame.minX.formatted())
-                    LabeledContent("Y", value: layer.frame.minY.formatted())
-                    LabeledContent("W", value: layer.frame.width.formatted())
-                    LabeledContent("H", value: layer.frame.height.formatted())
+                    numberField("X", layer, \.frame.origin.x, action: "Move Layer")
+                    numberField("Y", layer, \.frame.origin.y, action: "Move Layer")
+                    numberField("W", layer, \.frame.size.width, action: "Resize Layer", minimum: 1)
+                    numberField("H", layer, \.frame.size.height, action: "Resize Layer", minimum: 1)
                 }
             } else {
                 Text("No selection")
@@ -117,6 +146,44 @@ struct InspectorView: View {
             }
         }
         .formStyle(.grouped)
+        // Fresh fields per layer, so a half-typed value never lands on the next selection.
+        .id(document.selectedLayerID)
+    }
+
+    /// A binding that edits the live layer through the document, so each change is undoable.
+    /// Coalesced bindings fold a burst of changes (typing, dragging a color) into one undo step.
+    private func binding<Value: Equatable>(
+        _ layer: Layer,
+        _ keyPath: WritableKeyPath<Layer, Value>,
+        action: String,
+        coalesce: Bool = false
+    ) -> Binding<Value> {
+        let id = layer.id
+        return Binding(
+            get: { document.layer(withID: id)?[keyPath: keyPath] ?? layer[keyPath: keyPath] },
+            set: { newValue in
+                document.updateLayer(
+                    id, actionName: action, undoManager: undoManager,
+                    coalesceKey: coalesce ? "\(action)-\(id)" : nil
+                ) { $0[keyPath: keyPath] = newValue }
+            }
+        )
+    }
+
+    /// A numeric field that commits on Return or when focus leaves it.
+    private func numberField(
+        _ label: String,
+        _ layer: Layer,
+        _ keyPath: WritableKeyPath<Layer, CGFloat>,
+        action: String,
+        minimum: CGFloat? = nil
+    ) -> some View {
+        let value = binding(layer, keyPath, action: action)
+        let clamped = Binding<Double>(
+            get: { Double(value.wrappedValue) },
+            set: { value.wrappedValue = max(CGFloat($0), minimum ?? -.infinity) }
+        )
+        return TextField(label, value: clamped, format: .number.precision(.fractionLength(0...2)))
     }
 }
 
