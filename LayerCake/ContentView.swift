@@ -21,6 +21,9 @@ struct ContentView: View {
         // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
+        // Escape steps out of the selection: to the shape's group, then the next group up,
+        // then the frame, then nothing.
+        .background { EscapeKeyReader { document.selectParent() } }
         // View → Hide/Show Sidebars (⌘.)
         .focusedSceneValue(\.toggleSidebars, ToggleSidebarsAction(anyShown: anySidebarShown) {
             withAnimation { toggleSidebars() }
@@ -328,19 +331,18 @@ struct ArtboardView: View {
         document.selectedItemIDs.compactMap { id in artboard.bounds(of: id).map { (id, $0) } }
     }
 
-    /// What a click or drag on `layer` picks: the shape or one of its groups that's
-    /// already selected, or else its outermost group, or the shape itself if it isn't grouped.
+    /// What a drag on `layer` moves: the shape, or a group it's in when that group is
+    /// selected (after Escape has stepped out to it).
     private func target(for layer: Layer) -> UUID {
         let candidates = [layer.id] + artboard.ancestors(of: layer.id)
-        return candidates.first(where: document.selectedItemIDs.contains) ?? candidates.last!
+        return candidates.first(where: document.selectedItemIDs.contains) ?? layer.id
     }
 
-    /// Selects what was clicked. ⇧ adds it to the selection or takes it out;
-    /// ⌘ picks the shape itself, even inside a group.
+    /// Selects the clicked shape itself, even inside a group; Escape steps out to its groups.
+    /// ⇧ adds it to the selection or takes it out.
     private func click(_ layer: Layer) {
-        let flags = NSEvent.modifierFlags
-        let item = flags.contains(.command) ? layer.id : target(for: layer)
-        if flags.contains(.shift) {
+        let item = layer.id
+        if NSEvent.modifierFlags.contains(.shift) {
             // Only items on this artboard can be selected together.
             var items = document.selectedItemIDs.filter(artboard.contains(item:))
             if items.contains(item) { items.remove(item) } else { items.insert(item) }

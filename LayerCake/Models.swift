@@ -305,6 +305,26 @@ final class DesignDocument {
         }
     }
 
+    /// Steps the selection out one level, as Escape does: each selected shape or group
+    /// becomes the group it's directly in. Items already at the top level select their
+    /// frame instead, and a selected frame clears the selection.
+    func selectParent() {
+        switch selection {
+        case .items(let ids):
+            guard let (p, a) = locate(items: ids) else { selection = nil; return }
+            let artboard = pages[p].artboards[a]
+            if ids.allSatisfy({ artboard.parentID(of: $0) == nil }) {
+                selectedArtboardID = artboard.id
+            } else {
+                selectedItemIDs = artboard.normalized(Set(ids.map { artboard.parentID(of: $0) ?? $0 }))
+            }
+        case .artboard:
+            selection = nil
+        case nil:
+            break
+        }
+    }
+
     /// Moves shapes and groups to a new place in the stacking order, into group `parent`
     /// (or the top level) at `index` among its children, counted bottom to top.
     /// The selection stays as it is.

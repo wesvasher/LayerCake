@@ -103,6 +103,9 @@ private struct LayerRows: View {
     /// Dropped IDs, the group they were dropped in, and the drop position among its children, bottom to top.
     let onDrop: ([UUID], LayerGroup.ID?, Int) -> Void
 
+    /// The folder rows are being dragged over, to highlight it.
+    @State private var targetedGroup: LayerGroup.ID?
+
     var body: some View {
         ForEach(nodes.reversed()) { node in
             row(for: node)
@@ -128,6 +131,27 @@ private struct LayerRows: View {
                 LayerRows(nodes: children, parent: group.id, expanded: $expanded, onDrop: onDrop)
             } label: {
                 label(for: node)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    // Dropping right on a folder puts what's dropped inside it, on top,
+                    // even while the folder is closed.
+                    .dropDestination(for: String.self) { strings, _ in
+                        onDrop(strings.compactMap(UUID.init(uuidString:)), group.id, children.count)
+                        return true
+                    } isTargeted: { isOver in
+                        if isOver {
+                            targetedGroup = group.id
+                        } else if targetedGroup == group.id {
+                            targetedGroup = nil
+                        }
+                    }
+                    .background {
+                        if targetedGroup == group.id {
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .padding(-2)
+                        }
+                    }
             }
         }
     }

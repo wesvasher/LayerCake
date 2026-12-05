@@ -897,3 +897,56 @@ struct ReorderTests {
 private extension Artboard {
     func layer(_ id: Layer.ID) -> Layer? { layers.first { $0.id == id } }
 }
+
+@MainActor
+struct SelectParentTests {
+    @Test func escapeStepsOutOneGroupAtATimeThenToTheFrameThenNothing() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let inner = try #require(document.group([ids[0]], undoManager: nil))
+        let outer = try #require(document.group([inner, ids[1]], undoManager: nil))
+
+        document.selectedLayerID = ids[0]
+        document.selectParent()
+        #expect(document.selectedItemIDs == [inner])
+        document.selectParent()
+        #expect(document.selectedItemIDs == [outer])
+        document.selectParent()
+        #expect(document.selectedArtboardID == document.artboards[0].id)
+        document.selectParent()
+        #expect(document.selection == nil)
+    }
+
+    @Test func shapesInTheSameGroupStepOutToThatOneGroup() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+        document.selectedItemIDs = [ids[0], ids[1]]
+        document.selectParent()
+        #expect(document.selectedItemIDs == [group])
+    }
+}
+
+@MainActor
+struct GroupIntoGroupTests {
+    @Test func aGroupDroppedOnAnotherGoesInsideOnTop() throws {
+        var artboard = Artboard.sample
+        artboard.layers.append(Layer(name: "Star", kind: .rectangle,
+                                     frame: CGRect(x: 600, y: 40, width: 50, height: 50), fill: .yellow))
+        let document = DesignDocument(artboards: [artboard])
+        let ids = artboard.layers.map(\.id)
+        let first = try #require(document.group([ids[0]], undoManager: nil))
+        let second = try #require(document.group([ids[1], ids[2]], undoManager: nil))
+        let undo = UndoManager()
+
+        // What the Layers panel does when the second folder is dropped on the first.
+        document.moveItems([second], into: first, at: 1, undoManager: undo)
+        let result = document.artboards[0]
+        #expect(result.tree.map(\.id) == [first])
+        #expect(result.tree[0].members.map(\.id) == [ids[0], second])
+        #expect(result.ancestors(of: ids[2]) == [second, first])
+
+        undo.undo()
+        #expect(document.artboards[0].tree.map(\.id) == [first, second])
+    }
+}
