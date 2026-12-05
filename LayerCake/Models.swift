@@ -374,6 +374,15 @@ final class DesignDocument {
         return added
     }
 
+    /// Resizes an image layer to its picture's pixel size divided by `divisor`: 1 for one
+    /// point per pixel, 2 for half, 3 for a third. Its top-left corner stays put.
+    func setImageSize(_ id: Layer.ID, divisor: CGFloat, undoManager: UndoManager?) {
+        guard divisor > 0, let pixels = layer(withID: id)?.imageID.flatMap({ images[$0] })?.pixelSize else { return }
+        updateLayer(id, actionName: "Resize Image", undoManager: undoManager) {
+            $0.frame.size = CGSize(width: pixels.width / divisor, height: pixels.height / divisor)
+        }
+    }
+
     /// A new image layer at `origin`, its picture stored with the document.
     private func imageLayer(_ image: ImportedImage, at origin: CGPoint) -> Layer {
         let imageID = UUID()

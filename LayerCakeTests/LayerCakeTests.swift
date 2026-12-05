@@ -1287,3 +1287,40 @@ struct ImageImportTests {
         #expect(document.layer(withID: copy)?.imageID == document.layer(withID: id)?.imageID)
     }
 }
+
+@MainActor
+struct ImageScaleTests {
+    @Test func buttonsSetPixelHalfAndThirdSizes() throws {
+        let document = DesignDocument.untitled()
+        let undo = UndoManager()
+        let image = try #require(ImageImport.read(data: try imageData(width: 600, height: 300, dpi: 144), name: "Shot"))
+        let id = try #require(document.addImages([image], at: CGPoint(x: 300, y: 300), undoManager: nil).first)
+        let origin = try #require(document.layer(withID: id)).frame.origin
+        document.setImageSize(id, divisor: 1, undoManager: undo)
+        #expect(document.layer(withID: id)?.frame == CGRect(origin: origin, size: CGSize(width: 600, height: 300)))
+        document.setImageSize(id, divisor: 3, undoManager: undo)
+        #expect(document.layer(withID: id)?.frame.size == CGSize(width: 200, height: 100))
+        document.setImageSize(id, divisor: 2, undoManager: undo)
+        #expect(document.layer(withID: id)?.frame.size == CGSize(width: 300, height: 150))
+    }
+
+    @Test func shapesAreLeftAlone() throws {
+        let document = DesignDocument.untitled()
+        let id = try #require(document.addShape(.rectangle, undoManager: nil))
+        document.setImageSize(id, divisor: 2, undoManager: nil)
+        #expect(document.layer(withID: id)?.frame.size == CGSize(width: 100, height: 100))
+    }
+}
+
+struct LayerListScrollTests {
+    @Test func scrollsByPointsOrRowsAndStaysInRange() {
+        let trackpad = CanvasScroll(deltaX: 0, deltaY: -30, precise: true, location: .zero)
+        let wheel = CanvasScroll(deltaX: 0, deltaY: -2, precise: false, location: .zero)
+        #expect(LayersPanel.scrolled(0, by: trackpad) == 30)
+        #expect(LayersPanel.scrolled(0, by: wheel) == 2 * LayerRow.height)
+        #expect(LayersPanel.clampedScroll(-10, contentHeight: 500, visibleHeight: 200) == 0)
+        #expect(LayersPanel.clampedScroll(400, contentHeight: 500, visibleHeight: 200) == 300)
+        // A list that fits never scrolls.
+        #expect(LayersPanel.clampedScroll(50, contentHeight: 100, visibleHeight: 200) == 0)
+    }
+}

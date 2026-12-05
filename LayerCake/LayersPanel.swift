@@ -19,6 +19,10 @@ struct LayersPanel: View {
     @State private var dragLocation: CGPoint?
     /// The row a drag is over, and which part of it.
     @State private var dropTarget: (row: UUID, zone: LayerRow.DropZone)?
+    /// How far the list is scrolled, in points from the top.
+    @State private var listScroll: CGFloat = 0
+    /// The height of the list's visible part.
+    @State private var listHeight: CGFloat = 0
     @Environment(\.undoManager) private var undoManager
 
     static let width: CGFloat = 240
@@ -27,6 +31,8 @@ struct LayersPanel: View {
         let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
         VStack(spacing: 0) {
             titleBar(frameName: artboard?.name)
+                // Above the list, so a row scrolled up under it can't take its clicks.
+                .zIndex(1)
             if !isCollapsed {
                 Divider()
                 layerList(artboard)
@@ -102,9 +108,22 @@ struct LayersPanel: View {
 
     private func layerList(_ artboard: Artboard?) -> some View {
         let rows = artboard.map { LayerRowItem.rows(for: $0.tree, expanded: expandedGroups) } ?? []
-        return VStack(spacing: 0) {
+        let h = LayerRow.height
+        let contentHeight = CGFloat(rows.count) * h + Self.listPadding * 2
+        let scroll = Self.clampedScroll(listScroll, contentHeight: contentHeight, visibleHeight: listHeight)
+        // Only the rows in view, plus one each side, so none reach far past the panel's edges.
+        let first = min(max(Int(((scroll - Self.listPadding) / h).rounded(.down)) - 1, 0), rows.count)
+        let last = min(max(Int(((scroll + listHeight) / h).rounded(.up)) + 1, first), rows.count)
+        // A plain stack moved by hand rather than a ScrollView: inside a ScrollView,
+        // rows here got no clicks or hover from the real pointer.
+        return ZStack(alignment: .topLeading) {
+            // Clicking below the rows clears the selection.
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { document.selectedItemIDs = [] }
             VStack(spacing: 0) {
-                ForEach(rows) { row in
+                Color.clear.frame(height: CGFloat(first) * h)
+                ForEach(rows[first..<last]) { row in
                     LayerRow(
                         row: row,
                         isSelected: document.selectedItemIDs.contains(row.id),
@@ -128,6 +147,7 @@ struct LayersPanel: View {
                     .gesture(rowDrag(for: row, in: rows))
                 }
             }
+            // Measured from the first row, scrolled or not, so drops land on the right row.
             .coordinateSpace(.named(Self.rowSpace))
             // What's being dragged follows the pointer.
             .overlay(alignment: .topLeading) {
@@ -137,12 +157,25 @@ struct LayersPanel: View {
                         .allowsHitTesting(false)
                 }
             }
-            .padding(.vertical, 4)
-            // Clicking below the rows clears the selection.
-            Color.clear
-                .frame(height: 80)
-                .contentShape(Rectangle())
-                .onTapGesture { document.selectedItemIDs = [] }
+            .padding(.vertical, Self.listPadding)
+            .offset(y: -scroll)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+        // Trackpad and mouse-wheel scrolling over the list.
+        .background {
+            PointerEventReader(
+                onDragBegan: {}, onDragChanged: { _ in }, onDragEnded: {},
+                onScroll: { event in
+                    listScroll = Self.clampedScroll(
+                        Self.scrolled(scroll, by: event), contentHeight: contentHeight, visibleHeight: listHeight
+                    )
+                }
+            )
+        }
+        .overlay(alignment: .topTrailing) {
+            scrollIndicator(scroll: scroll, contentHeight: contentHeight)
         }
         .overlay {
             if artboard == nil || artboard?.layers.isEmpty == true {
@@ -151,6 +184,35 @@ struct LayersPanel: View {
                     .foregroundStyle(.secondary)
                     .padding()
             }
+        }
+    }
+
+    private static let listPadding: CGFloat = 4
+
+    /// The list's scroll position after one scroll event. Trackpads give points; a mouse
+    /// wheel gives notches, each one row. Scrolling up moves the list down.
+    static func scrolled(_ offset: CGFloat, by event: CanvasScroll) -> CGFloat {
+        offset - event.deltaY * (event.precise ? 1 : LayerRow.height)
+    }
+
+    /// `offset` kept between the top of the list and its last row at the bottom of view.
+    static func clampedScroll(_ offset: CGFloat, contentHeight: CGFloat, visibleHeight: CGFloat) -> CGFloat {
+        min(max(offset, 0), max(contentHeight - visibleHeight, 0))
+    }
+
+    /// A thin bar on the right showing where the view is in a list too long to fit.
+    @ViewBuilder
+    private func scrollIndicator(scroll: CGFloat, contentHeight: CGFloat) -> some View {
+        if contentHeight > listHeight, listHeight > 0 {
+            let barHeight = max(listHeight * listHeight / contentHeight, 24)
+            let travel = listHeight - barHeight
+            let position = travel * scroll / (contentHeight - listHeight)
+            Capsule()
+                .fill(Color.secondary.opacity(0.5))
+                .frame(width: 4, height: barHeight)
+                .padding(.trailing, 3)
+                .offset(y: position)
+                .allowsHitTesting(false)
         }
     }
 

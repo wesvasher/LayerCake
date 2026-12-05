@@ -717,6 +717,18 @@ struct InspectorView: View {
             if layer.kind == .image {
                 if let pixels = layer.imageID.flatMap({ document.images[$0] })?.pixelSize {
                     LabeledContent("Pixels", value: "\(Int(pixels.width)) × \(Int(pixels.height))")
+                    // One point per pixel, or the size it was on a 2× or 3× screen.
+                    LabeledContent("Scale") {
+                        HStack(spacing: 4) {
+                            ForEach([(1, "1:1"), (2, "1/2"), (3, "1/3")], id: \.0) { divisor, title in
+                                Button(title) {
+                                    document.setImageSize(layer.id, divisor: CGFloat(divisor), undoManager: undoManager)
+                                }
+                                .help(divisor == 1 ? "One point per pixel" : "\(title) of the pixel size")
+                            }
+                        }
+                        .controlSize(.small)
+                    }
                 }
             } else {
                 ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
