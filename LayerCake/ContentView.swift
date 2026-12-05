@@ -437,7 +437,9 @@ struct ArtboardView: View {
             }
             DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
         }
-        .frame(width: artboard.size.width, height: artboard.size.height)
+        // Pinned to the top-left corner: a layer reaching past the frame's edge makes the
+        // stack bigger than the frame, and centring that would shift every layer.
+        .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
         // Shapes being dragged show outside the frame, on their way to another one.
         .clipShape(Rectangle().inset(by: moveOrigins.isEmpty ? 0 : -100_000))
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
