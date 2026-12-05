@@ -1,3 +1,5 @@
+import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 import SwiftUI
 import Testing
@@ -1100,10 +1102,10 @@ struct AddShapeTests {
 
     @Test func allShapeKindsSave() throws {
         let document = DesignDocument.untitled()
-        for kind in Layer.Kind.allCases { document.addShape(kind, undoManager: nil) }
+        for kind in Layer.Kind.shapes { document.addShape(kind, undoManager: nil) }
         let loaded = DesignDocument.untitled()
         loaded.load(try DesignFile.decoded(from: document.file.encoded()))
-        #expect(loaded.artboards[0].layers.map(\.kind) == Layer.Kind.allCases)
+        #expect(loaded.artboards[0].layers.map(\.kind) == Layer.Kind.shapes)
     }
 }
 
@@ -1135,5 +1137,153 @@ struct FrameDrawingTests {
         #expect(document.artboard(withID: id)?.name == "Frame 2")
         undo.undo()
         #expect(document.artboards.count == 1)
+    }
+}
+
+@MainActor
+struct LayerDropTargetTests {
+    /// Rows: Circle (shape), Group 1 (open group), Background Card inside it.
+    private func rows() throws -> (rows: [LayerRowItem], ids: [Layer.ID], group: LayerGroup.ID) {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([ids[0]], undoManager: nil))
+        return (LayerRowItem.rows(for: document.artboards[0].tree, expanded: [group]), ids, group)
+    }
+
+    @Test func shapeRowsSplitInHalf() throws {
+        let (rows, ids, _) = try rows()
+        #expect(LayersPanel.dropTarget(at: 5, in: rows)?.row == ids[1])
+        #expect(LayersPanel.dropTarget(at: 5, in: rows)?.zone == .above)
+        #expect(LayersPanel.dropTarget(at: 20, in: rows)?.zone == .below)
+    }
+
+    @Test func groupRowsTakeDropsInTheirMiddleThird() throws {
+        let (rows, _, group) = try rows()
+        #expect(LayersPanel.dropTarget(at: 32 + 4, in: rows)?.zone == .above)
+        #expect(LayersPanel.dropTarget(at: 32 + 16, in: rows)?.row == group)
+        #expect(LayersPanel.dropTarget(at: 32 + 16, in: rows)?.zone == .into)
+        #expect(LayersPanel.dropTarget(at: 32 + 28, in: rows)?.zone == .below)
+    }
+
+    @Test func pastTheEndsCountsAsTheFirstOrLastRow() throws {
+        let (rows, ids, _) = try rows()
+        #expect(LayersPanel.dropTarget(at: -40, in: rows)?.row == ids[1])
+        #expect(LayersPanel.dropTarget(at: 500, in: rows)?.row == ids[0])
+        #expect(LayersPanel.dropTarget(at: 500, in: rows)?.zone == .below)
+        #expect(LayersPanel.dropTarget(at: 10, in: []) == nil)
+    }
+}
+
+/// A blank image file `width` by `height` pixels, saved as `type` with `dpi` dots per inch.
+private func imageData(width: Int, height: Int, dpi: Double, type: UTType = .png) throws -> Data {
+    let context = try #require(CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let image = try #require(context.makeImage())
+    let data = NSMutableData()
+    let destination = try #require(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+    let properties: [CFString: Any] = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
+    CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+    #expect(CGImageDestinationFinalize(destination))
+    return data as Data
+}
+
+@MainActor
+struct ImageImportTests {
+    @Test func screenDPIsBecomeScales() {
+        #expect(ImageImport.pointScale(dpi: nil) == 1)
+        #expect(ImageImport.pointScale(dpi: 72) == 1)
+        #expect(ImageImport.pointScale(dpi: 144) == 2)
+        #expect(ImageImport.pointScale(dpi: 216) == 3)
+        // Print resolutions aren't screen captures.
+        #expect(ImageImport.pointScale(dpi: 300) == 1)
+        #expect(ImageImport.pointScale(dpi: 96) == 1)
+    }
+
+    @Test func aRetinaScreenshotIsHalfSizeButKeepsEveryPixel() throws {
+        let data = try imageData(width: 400, height: 300, dpi: 144)
+        let image = try #require(ImageImport.read(data: data, name: "Screenshot"))
+        #expect(image.pointSize == CGSize(width: 200, height: 150))
+        #expect(image.asset.pixelSize == CGSize(width: 400, height: 300))
+        #expect(image.asset.data == data)
+    }
+
+    @Test func aPhotoKeepsOnePixelPerPoint() throws {
+        let data = try imageData(width: 120, height: 80, dpi: 300, type: .jpeg)
+        let image = try #require(ImageImport.read(data: data, name: "Photo"))
+        #expect(image.pointSize == CGSize(width: 120, height: 80))
+    }
+
+    @Test func otherFilesArentImages() {
+        #expect(ImageImport.read(data: Data("hello".utf8), name: "Notes") == nil)
+        #expect(ImageImport.isImageFile(URL(fileURLWithPath: "/a/b.png")))
+        #expect(ImageImport.isImageFile(URL(fileURLWithPath: "/a/b.JPG")))
+        #expect(!ImageImport.isImageFile(URL(fileURLWithPath: "/a/b.txt")))
+    }
+
+    @Test func droppedOnAFrameGoesInItCentredOnThePointer() throws {
+        let document = DesignDocument.untitled() // Frame 1: 800×600 at (60, 80)
+        let image = try #require(ImageImport.read(data: try imageData(width: 200, height: 100, dpi: 72), name: "Pic"))
+        let ids = document.addImages([image], at: CGPoint(x: 360, y: 280), undoManager: nil)
+        let id = try #require(ids.first)
+        let layer = try #require(document.layer(withID: id))
+        #expect(document.artboards.count == 1)
+        #expect(layer.kind == .image && layer.name == "Pic")
+        #expect(layer.frame == CGRect(x: 200, y: 150, width: 200, height: 100))
+        #expect(document.selectedLayerID == layer.id)
+        #expect(layer.imageID.flatMap { document.images[$0] } == image.asset)
+    }
+
+    @Test func droppedOnEmptyCanvasGetsAFrameOfItsOwn() throws {
+        let document = DesignDocument.untitled()
+        let image = try #require(ImageImport.read(data: try imageData(width: 300, height: 200, dpi: 144), name: "Shot"))
+        document.addImages([image], at: CGPoint(x: 2000, y: 1000), undoManager: nil)
+        let frame = try #require(document.artboards.last)
+        #expect(document.artboards.count == 2)
+        #expect(frame.name == "Shot")
+        #expect(frame.canvasFrame == CGRect(x: 1925, y: 950, width: 150, height: 100))
+        #expect(frame.layers.map(\.frame) == [CGRect(x: 0, y: 0, width: 150, height: 100)])
+    }
+
+    @Test func undoRemovesDroppedImages() throws {
+        let document = DesignDocument.untitled()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let image = try #require(ImageImport.read(data: try imageData(width: 10, height: 10, dpi: 72), name: "A"))
+        undo.beginUndoGrouping()
+        document.addImages([image, image], at: CGPoint(x: 100, y: 100), undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(document.artboards[0].layers.count == 2)
+        undo.undo()
+        #expect(document.artboards[0].layers.isEmpty)
+    }
+
+    @Test func imagesSaveWholeAndUnusedOnesAreLeftOut() throws {
+        let document = DesignDocument.untitled()
+        #expect(document.file.version == 1)
+        let data = try imageData(width: 64, height: 32, dpi: 144)
+        let image = try #require(ImageImport.read(data: data, name: "Kept"))
+        document.addImages([image], at: CGPoint(x: 100, y: 100), undoManager: nil)
+        document.images[UUID()] = image.asset // No layer uses this one.
+        let file = document.file
+        #expect(file.version == 2)
+        #expect(file.images?.count == 1)
+
+        let loaded = DesignDocument.untitled()
+        loaded.load(try DesignFile.decoded(from: file.encoded()))
+        let layer = try #require(loaded.artboards[0].layers.first)
+        #expect(layer.kind == .image)
+        #expect(layer.imageID.flatMap { loaded.images[$0] }?.data == data)
+    }
+
+    @Test func copiesShareTheirPicture() throws {
+        let document = DesignDocument.untitled()
+        let image = try #require(ImageImport.read(data: try imageData(width: 10, height: 10, dpi: 72), name: "A"))
+        let id = try #require(document.addImages([image], at: CGPoint(x: 100, y: 100), undoManager: nil).first)
+        let copy = try #require(document.duplicateLayer(id, undoManager: nil))
+        #expect(document.layer(withID: copy)?.imageID == document.layer(withID: id)?.imageID)
     }
 }

@@ -20,6 +20,11 @@ struct CanvasViewport: Equatable {
 
     /// The viewport after dragging by `translation` from a drag that began at `start`.
     /// The content follows the pointer.
+    /// The canvas point shown at `point` in the view.
+    func canvasPoint(for point: CGPoint) -> CGPoint {
+        CGPoint(x: (point.x - pan.width) / zoom, y: (point.y - pan.height) / zoom)
+    }
+
     func dragged(from start: CGSize, by translation: CGSize) -> CanvasViewport {
         var result = self
         result.pan = CGSize(width: start.width + translation.width, height: start.height + translation.height)

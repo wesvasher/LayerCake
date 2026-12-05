@@ -6,15 +6,19 @@ extension UTType {
     static let layerCakeDesign = UTType(exportedAs: "com.wesvasher.layercake")
 }
 
-/// Everything a .layercake file holds: every page, and which page was showing.
-/// Stored as JSON, so files stay readable and easy to repair.
+/// Everything a .layercake file holds: every page, which page was showing, and the
+/// images. Stored as JSON, so files stay readable and easy to repair. Images are kept
+/// whole, as their original file's bytes in base64.
 struct DesignFile: Codable, Sendable, Equatable {
     /// Raised when the file format changes in a way older versions can't read.
-    static let currentVersion = 1
+    /// Version 2 added images; a file without any is still written as version 1.
+    static let currentVersion = 2
 
     var version = DesignFile.currentVersion
     var pages: [Page]
     var currentPageID: Page.ID
+    /// Images by ID (as text, so they save as a JSON object). Missing in version 1.
+    var images: [String: ImageAsset]? = nil
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -45,9 +49,17 @@ enum DesignFileError: LocalizedError {
 extension DesignDocument: @MainActor Document {
     static var readableContentTypes: [UTType] { [.layerCakeDesign] }
 
-    /// What's saved: every page and the current page. The selection isn't saved.
+    /// What's saved: every page, the current page, and the images still in use.
+    /// The selection isn't saved.
     var file: DesignFile {
-        DesignFile(pages: pages, currentPageID: currentPageID)
+        let used = Set(pages.flatMap(\.artboards).flatMap(\.layers).compactMap(\.imageID))
+        let saved = images.filter { used.contains($0.key) }
+        guard !saved.isEmpty else { return DesignFile(version: 1, pages: pages, currentPageID: currentPageID) }
+        return DesignFile(
+            pages: pages,
+            currentPageID: currentPageID,
+            images: Dictionary(uniqueKeysWithValues: saved.map { ($0.key.uuidString, $0.value) })
+        )
     }
 
     nonisolated func reader(configuration: sending ReadConfiguration) -> sending FileWrapperDocumentReader<DesignFile> {
@@ -76,7 +88,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID
     }
 
     init(from decoder: Decoder) throws {
@@ -89,7 +101,8 @@ extension Layer: Codable {
             fill: Color(try c.decode(Color.Resolved.self, forKey: .fill)),
             groupID: try c.decodeIfPresent(UUID.self, forKey: .groupID),
             isHidden: try c.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false,
-            isLocked: try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+            isLocked: try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false,
+            imageID: try c.decodeIfPresent(UUID.self, forKey: .imageID)
         )
     }
 
@@ -103,6 +116,7 @@ extension Layer: Codable {
         try c.encodeIfPresent(groupID, forKey: .groupID)
         try c.encode(isHidden, forKey: .isHidden)
         try c.encode(isLocked, forKey: .isLocked)
+        try c.encodeIfPresent(imageID, forKey: .imageID)
     }
 }
 

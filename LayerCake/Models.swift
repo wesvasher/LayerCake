@@ -1,9 +1,13 @@
 import SwiftUI
 
-/// A single shape on an artboard.
+/// A single shape or image on an artboard. Shapes are vector, drawn sharp at any zoom;
+/// images are bitmaps kept at their full resolution.
 struct Layer: Identifiable, Hashable {
     enum Kind: String, CaseIterable, Codable {
-        case rectangle, ellipse, line, arrow
+        case rectangle, ellipse, line, arrow, image
+
+        /// The kinds the Add menu makes. Images come from files instead.
+        static let shapes: [Kind] = [.rectangle, .ellipse, .line, .arrow]
 
         /// The name new shapes of this kind get, before their number.
         var title: String {
@@ -12,6 +16,7 @@ struct Layer: Identifiable, Hashable {
             case .ellipse: "Ellipse"
             case .line: "Line"
             case .arrow: "Arrow"
+            case .image: "Image"
             }
         }
 
@@ -22,13 +27,14 @@ struct Layer: Identifiable, Hashable {
             case .ellipse: "circle"
             case .line: "line.diagonal"
             case .arrow: "arrow.right"
+            case .image: "photo"
             }
         }
 
         /// A new shape's size, like Figma's defaults. Lines and arrows are thin and wide.
         var defaultSize: CGSize {
             switch self {
-            case .rectangle, .ellipse: CGSize(width: 100, height: 100)
+            case .rectangle, .ellipse, .image: CGSize(width: 100, height: 100)
             case .line: CGSize(width: 200, height: 2)
             case .arrow: CGSize(width: 200, height: 16)
             }
@@ -39,6 +45,7 @@ struct Layer: Identifiable, Hashable {
             switch self {
             case .rectangle, .ellipse: Color(red: 217 / 255, green: 217 / 255, blue: 217 / 255)
             case .line, .arrow: .black
+            case .image: .clear
             }
         }
     }
@@ -54,6 +61,8 @@ struct Layer: Identifiable, Hashable {
     var isHidden = false
     /// Locked shapes are drawn but can't be clicked or dragged on the canvas.
     var isLocked = false
+    /// For an image, which of the document's images it shows. Copies share it.
+    var imageID: UUID? = nil
 }
 
 /// A fixed-size canvas that holds layers, like a Figma frame or Sketch artboard.
@@ -107,6 +116,9 @@ enum Selection: Hashable {
 @Observable
 final class DesignDocument {
     var pages: [Page]
+    /// Every image's bytes, by ID. Image layers point here. Images are only ever added,
+    /// so undoing and redoing never lose one; unused ones are left out when saving.
+    var images: [UUID: ImageAsset] = [:]
     /// The page shown on the canvas. Change it with `showPage(_:)`, which also clears the selection.
     private(set) var currentPageID: Page.ID
     var selection: Selection?
@@ -189,6 +201,9 @@ final class DesignDocument {
     func load(_ file: DesignFile) {
         guard !file.pages.isEmpty else { return }
         pages = file.pages
+        images = Dictionary(uniqueKeysWithValues: (file.images ?? [:]).compactMap { key, asset in
+            UUID(uuidString: key).map { ($0, asset) }
+        })
         currentPageID = file.pages.contains { $0.id == file.currentPageID } ? file.currentPageID : file.pages[0].id
         selection = nil
         lastCoalesceKey = nil
@@ -311,6 +326,65 @@ final class DesignDocument {
             selectedLayerID = layer.id
         }
         return layer.id
+    }
+
+    /// How far apart images dropped together are placed, down and to the right.
+    static let dropCascade: CGFloat = 20
+
+    /// Places images dropped at `point` on the canvas. Over a frame they go in that frame,
+    /// on top, centred on the drop point. Over empty canvas each gets a new frame of its
+    /// own size, side by side from the drop point, since layers always sit in a frame.
+    /// Selects the last image. Returns the new image layers' IDs.
+    @discardableResult
+    func addImages(_ imported: [ImportedImage], at point: CGPoint, undoManager: UndoManager?) -> [Layer.ID] {
+        guard !imported.isEmpty else { return [] }
+        var added: [Layer.ID] = []
+        let actionName = imported.count == 1 ? "Add Image" : "Add Images"
+        changeStructure(actionName: actionName, undoManager: undoManager) {
+            // The topmost frame under the point.
+            if let a = artboards.lastIndex(where: { $0.canvasFrame.contains(point) }) {
+                let local = CGPoint(x: point.x - artboards[a].origin.x, y: point.y - artboards[a].origin.y)
+                for (i, image) in imported.enumerated() {
+                    let step = CGFloat(i) * Self.dropCascade
+                    let layer = imageLayer(image, at: CGPoint(
+                        x: (local.x - image.pointSize.width / 2 + step).rounded(),
+                        y: (local.y - image.pointSize.height / 2 + step).rounded()
+                    ))
+                    artboards[a].layers.append(layer)
+                    added.append(layer.id)
+                }
+            } else {
+                let gap: CGFloat = 40
+                var x = (point.x - imported[0].pointSize.width / 2).rounded()
+                for image in imported {
+                    let size = CGSize(width: image.pointSize.width.rounded(), height: image.pointSize.height.rounded())
+                    let layer = imageLayer(image, at: .zero)
+                    artboards.append(Artboard(
+                        name: image.name,
+                        origin: CGPoint(x: x, y: (point.y - size.height / 2).rounded()),
+                        size: CGSize(width: max(size.width, 1), height: max(size.height, 1)),
+                        layers: [layer]
+                    ))
+                    added.append(layer.id)
+                    x += size.width + gap
+                }
+            }
+            selectedLayerID = added.last
+        }
+        return added
+    }
+
+    /// A new image layer at `origin`, its picture stored with the document.
+    private func imageLayer(_ image: ImportedImage, at origin: CGPoint) -> Layer {
+        let imageID = UUID()
+        images[imageID] = image.asset
+        return Layer(
+            name: image.name,
+            kind: .image,
+            frame: CGRect(origin: origin, size: image.pointSize),
+            fill: Layer.Kind.image.defaultFill,
+            imageID: imageID
+        )
     }
 
     /// How far a duplicate sits from its original, down and to the right.
@@ -463,6 +537,27 @@ final class DesignDocument {
         changeStructure(actionName: "Rename Group", undoManager: undoManager) {
             pages[p].artboards[a].groups[g].name = name
         }
+    }
+
+    /// Moves shapes and groups to the top of another frame on the same page, keeping
+    /// them where they are on the canvas, without recording undo. For a drag that ends
+    /// over another frame; the drag's `commitMove` records it with the move.
+    /// Returns whether they moved.
+    @discardableResult
+    func transferItemsLive(_ items: Set<UUID>, to targetID: Artboard.ID) -> Bool {
+        guard let (p, a) = locate(items: items), let (tp, t) = locate(artboard: targetID),
+              tp == p, t != a else { return false }
+        var source = pages[p].artboards[a]
+        var target = pages[p].artboards[t]
+        let (remaining, removed) = source.tree.removing(source.normalized(items))
+        guard !removed.isEmpty else { return false }
+        // Positions are relative to each frame's corner.
+        let shift = CGSize(width: source.origin.x - target.origin.x, height: source.origin.y - target.origin.y)
+        source.setTree(remaining)
+        target.setTree(target.tree + removed.map { $0.moved(by: shift) })
+        pages[p].artboards[a] = source
+        pages[p].artboards[t] = target
+        return true
     }
 
     /// Moves shapes by `delta` from where they were in `originals`, without recording undo,

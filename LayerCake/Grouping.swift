@@ -74,6 +74,17 @@ indirect enum LayerNode: Identifiable, Hashable {
         if case .group(_, let children) = self { children.reversed() } else { nil }
     }
 
+    /// The same node, IDs and all, moved by `offset`.
+    func moved(by offset: CGSize) -> LayerNode {
+        switch self {
+        case .shape(var layer):
+            layer.frame = layer.frame.offsetBy(dx: offset.width, dy: offset.height)
+            return .shape(layer)
+        case .group(let group, let children):
+            return .group(group, children: children.map { $0.moved(by: offset) })
+        }
+    }
+
     /// The same node with new IDs throughout, moved by `offset`.
     func copied(offset: CGSize) -> LayerNode {
         switch self {
@@ -84,7 +95,8 @@ indirect enum LayerNode: Identifiable, Hashable {
                 frame: layer.frame.offsetBy(dx: offset.width, dy: offset.height),
                 fill: layer.fill,
                 isHidden: layer.isHidden,
-                isLocked: layer.isLocked
+                isLocked: layer.isLocked,
+                imageID: layer.imageID
             ))
         case .group(let group, let children):
             .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),

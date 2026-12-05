@@ -27,7 +27,7 @@ struct ContentView: View {
                             // Turns on the frame tool, like pressing F.
                             Button("Frame", systemImage: "number") { tool = .frame }
                             Divider()
-                            ForEach(Layer.Kind.allCases, id: \.self) { kind in
+                            ForEach(Layer.Kind.shapes, id: \.self) { kind in
                                 Button(kind.title, systemImage: kind.systemImage) {
                                     document.addShape(kind, undoManager: undoManager)
                                 }
@@ -159,6 +159,14 @@ struct CanvasView: View {
                     }
             }
             .coordinateSpace(.named(Self.space))
+            // Image files dragged in from Finder land where they're dropped: in the frame
+            // under the pointer, or in new frames of their own on empty canvas.
+            .dropDestination(for: URL.self) { urls, location in
+                let images = urls.filter(ImageImport.isImageFile).compactMap(ImageImport.read(url:))
+                guard !images.isEmpty else { return false }
+                document.addImages(images, at: viewport.canvasPoint(for: location), undoManager: undoManager)
+                return true
+            }
             .background {
                 PointerEventReader(
                     onDragBegan: { panStart = viewport.pan },
@@ -575,6 +583,7 @@ struct ArtboardView: View {
         case .rectangle, .line: Rectangle().fill(layer.fill)
         case .ellipse: Ellipse().fill(layer.fill)
         case .arrow: ArrowShape().fill(layer.fill)
+        case .image: ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] })
         }
     }
 }
@@ -704,8 +713,14 @@ struct InspectorView: View {
     private func layerSettings(_ layer: Layer) -> some View {
         Section("Layer") {
             TextField("Name", text: binding(layer, \.name, action: "Rename Layer", coalesce: true))
-            LabeledContent("Type", value: layer.kind.rawValue.capitalized)
-            ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+            LabeledContent("Type", value: layer.kind.title)
+            if layer.kind == .image {
+                if let pixels = layer.imageID.flatMap({ document.images[$0] })?.pixelSize {
+                    LabeledContent("Pixels", value: "\(Int(pixels.width)) × \(Int(pixels.height))")
+                }
+            } else {
+                ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+            }
         }
         Section("Position and Size") {
             numberField("X", layer, \.frame.origin.x, action: "Move Layer")
