@@ -1147,6 +1147,7 @@ struct InspectorView: View {
                             set: { document.setCanvasBackground($0, undoManager: undoManager) }
                         ))
                     }
+                    CanvasStatisticsSections(document: document)
                 }
             }
         }

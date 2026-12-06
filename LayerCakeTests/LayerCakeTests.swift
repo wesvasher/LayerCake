@@ -2010,6 +2010,49 @@ struct CanvasBackgroundTests {
     }
 }
 
+@MainActor
+struct StatisticsTests {
+    @Test func aPageCountsItsFramesLayersAndKinds() {
+        var circle = Layer(name: "C", kind: .ellipse, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        circle.isHidden = true
+        let rect = Layer(name: "R", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        var locked = rect
+        locked.id = UUID()
+        locked.isLocked = true
+        let small = Artboard(name: "Small", origin: CGPoint(x: 0, y: 0), size: CGSize(width: 100, height: 100), layers: [rect])
+        let big = Artboard(name: "Big", origin: CGPoint(x: 200, y: 0), size: CGSize(width: 100, height: 50), layers: [circle, locked])
+        var loose = Artboard(name: Artboard.canvasName, size: CGSize(width: 1, height: 1),
+                             layers: [Layer(name: "L", kind: .line, frame: CGRect(x: 50, y: 300, width: 100, height: 2), fill: .black)])
+        loose.isCanvas = true
+
+        let stats = PageStatistics(page: Page(name: "P", artboards: [small, big, loose]))
+        #expect(stats.frames == 2 && stats.layers == 4 && stats.looseLayers == 1 && stats.layersInFrames == 3)
+        #expect(stats.kinds == [.rectangle: 2, .ellipse: 1, .line: 1])
+        #expect(stats.hidden == 1 && stats.locked == 1)
+        #expect(stats.busiestFrame?.name == "Big" && stats.busiestFrame?.layers == 2)
+        // From the left frame at x 0 to the right one's edge at 300, and down to the loose line at 302.
+        #expect(stats.extent == CGSize(width: 300, height: 302))
+    }
+
+    @Test func anEmptyPageHasNoSize() {
+        let stats = PageStatistics(page: Page(name: "P", artboards: []))
+        #expect(stats.frames == 0 && stats.layers == 0 && stats.extent == nil && stats.busiestFrame == nil)
+    }
+
+    @Test func theFileCountsOnlyImagesInUse() {
+        let used = UUID(), unused = UUID()
+        var image = Layer(name: "I", kind: .image, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .clear)
+        image.imageID = used
+        let pages = [Page(name: "A", artboards: [Artboard(name: "F", size: CGSize(width: 10, height: 10), layers: [image])]),
+                     Page(name: "B", artboards: [])]
+        let images = [used: ImageAsset(data: Data(count: 2048), pixelSize: CGSize(width: 1, height: 1)),
+                      unused: ImageAsset(data: Data(count: 999), pixelSize: CGSize(width: 1, height: 1))]
+        let stats = FileStatistics(pages: pages, images: images)
+        #expect(stats.pages == 2 && stats.frames == 1 && stats.layers == 1)
+        #expect(stats.images == 1 && stats.imageBytes == 2048)
+    }
+}
+
 struct ZoomToolTests {
     @Test func aRectangleFillsTheViewCentred() {
         let viewport = CanvasViewport().fitting(CGRect(x: 100, y: 100, width: 200, height: 100), in: CGSize(width: 800, height: 600))
