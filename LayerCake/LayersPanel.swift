@@ -24,6 +24,9 @@ struct LayersPanel: View {
     @State private var listScroll: CGFloat = 0
     /// The height of the list's visible part.
     @State private var listHeight: CGFloat = 0
+    /// The row giving off sparks after being revealed, and which reveal set them off.
+    @State private var sparks: LayerReveal?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var undoManager
 
     static let width: CGFloat = 240
@@ -56,6 +59,38 @@ struct LayersPanel: View {
         .onChange(of: isCollapsed) { _, collapsed in
             document.updateViewState(makeDefault: true) { $0.layersPanelCollapsed = collapsed }
         }
+        .onChange(of: document.layerReveal) { _, reveal in
+            if let reveal { show(reveal) }
+        }
+    }
+
+    /// Opens the panel and every group around the revealed item, scrolls its row into
+    /// view and sets off sparks from its name.
+    private func show(_ reveal: LayerReveal) {
+        guard let artboard = document.artboards.first(where: { $0.contains(item: reveal.item) }) else { return }
+        isCollapsed = false
+        expandedGroups.formUnion(artboard.ancestors(of: reveal.item))
+        let rows = LayerRowItem.rows(for: artboard.tree, expanded: expandedGroups)
+        if let index = rows.firstIndex(where: { $0.id == reveal.item }) {
+            listScroll = Self.scroll(toShow: index, rowCount: rows.count, from: listScroll, visibleHeight: listHeight)
+        }
+        guard !reduceMotion else { return }
+        sparks = reveal
+        Task {
+            try? await Task.sleep(for: .seconds(SparkBurst.duration))
+            if sparks == reveal { sparks = nil }
+        }
+    }
+
+    /// The scroll position that shows row `index`: unchanged when the row is already
+    /// fully in view, else with the row in the middle of the list.
+    static func scroll(toShow index: Int, rowCount: Int, from scroll: CGFloat, visibleHeight: CGFloat) -> CGFloat {
+        let h = LayerRow.height
+        let top = listPadding + CGFloat(index) * h
+        let contentHeight = CGFloat(rowCount) * h + listPadding * 2
+        let current = clampedScroll(scroll, contentHeight: contentHeight, visibleHeight: visibleHeight)
+        if top >= current, top + h <= current + visibleHeight { return current }
+        return clampedScroll(top + h / 2 - visibleHeight / 2, contentHeight: contentHeight, visibleHeight: visibleHeight)
     }
 
     /// "Layers" on the left, which collapses the panel when clicked, and on the right
@@ -145,8 +180,11 @@ struct LayersPanel: View {
                         isExpanded: expandedGroups.contains(row.id),
                         isHovered: hoveredRow == row.id,
                         dropZone: dropTarget?.row == row.id ? dropTarget?.zone : nil,
+                        sparks: sparks?.item == row.id ? sparks?.id : nil,
                         actions: actions(for: row, in: rows)
                     )
+                    // Over the rows around it, so its sparks aren't covered.
+                    .zIndex(sparks?.item == row.id ? 1 : 0)
                     .onHover { inside in
                         if inside { hoveredRow = row.id } else if hoveredRow == row.id { hoveredRow = nil }
                     }
@@ -196,7 +234,7 @@ struct LayersPanel: View {
         }
     }
 
-    private static let listPadding: CGFloat = 4
+    static let listPadding: CGFloat = 4
 
     /// The list's scroll position after one scroll event. Trackpads give points; a mouse
     /// wheel gives notches, each one row. Scrolling up moves the list down.
@@ -378,6 +416,8 @@ struct LayerRow: View {
     let isExpanded: Bool
     let isHovered: Bool
     let dropZone: DropZone?
+    /// Set while sparks fly from the name, a new value for each burst.
+    var sparks: UUID? = nil
     let actions: Actions
 
     struct Actions {
@@ -406,6 +446,11 @@ struct LayerRow: View {
                 .font(.system(size: Self.fontSize))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .overlay {
+                    if let sparks {
+                        SparkBurst().id(sparks)
+                    }
+                }
                 .padding(.leading, 8)
             Spacer(minLength: 4)
             // Only take room when showing, so names use the full width otherwise.

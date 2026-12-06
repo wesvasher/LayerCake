@@ -1329,6 +1329,59 @@ struct LayerListScrollTests {
     }
 }
 
+@MainActor
+struct RevealInLayersTests {
+    @Test func revealSelectsTheItemEvenDeepInGroups() throws {
+        var artboard = Artboard.sample
+        artboard.layers.append(Layer(name: "Star", kind: .rectangle,
+                                     frame: CGRect(x: 600, y: 40, width: 50, height: 50), fill: .yellow))
+        let document = DesignDocument(artboards: [artboard])
+        let ids = artboard.layers.map(\.id)
+        let inner = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+        _ = try #require(document.group([inner, ids[2]], undoManager: nil))
+
+        document.reveal(ids[0])
+        let first = try #require(document.layerReveal)
+        #expect(document.selectedItemIDs == [ids[0]])
+        #expect(first.item == ids[0])
+
+        // Asking again for the same item is a new request, so the panel shows it again.
+        document.reveal(ids[0])
+        #expect(document.layerReveal != first)
+
+        // Something not in the file is ignored.
+        document.reveal(UUID())
+        #expect(document.selectedItemIDs == [ids[0]])
+    }
+
+    @Test func scrollingToARowOnlyMovesWhenItIsOutOfView() {
+        let h = LayerRow.height
+        let pad = LayersPanel.listPadding
+        // 40 rows, 200 points of list showing. Row 2 is already in view.
+        #expect(LayersPanel.scroll(toShow: 2, rowCount: 40, from: 0, visibleHeight: 200) == 0)
+        // Row 30 is out of view, so it moves to the middle.
+        let scroll = LayersPanel.scroll(toShow: 30, rowCount: 40, from: 0, visibleHeight: 200)
+        #expect(scroll == pad + 30 * h + h / 2 - 100)
+        // The last row can't scroll past the end of the list.
+        let end = CGFloat(40) * h + pad * 2 - 200
+        #expect(LayersPanel.scroll(toShow: 39, rowCount: 40, from: 0, visibleHeight: 200) == end)
+        // A row above the view brings the list back up.
+        #expect(LayersPanel.scroll(toShow: 0, rowCount: 40, from: 600, visibleHeight: 200) == 0)
+    }
+
+    @Test func sparksSpreadAllAroundAndStartOnTheEdge() {
+        let sparks = Spark.burst(count: 34)
+        #expect(sparks.count == 34)
+        for spark in sparks {
+            #expect((0...1).contains(spark.start.x) && (0...1).contains(spark.start.y))
+            #expect(spark.delay + spark.life <= SparkBurst.duration)
+        }
+        // Some head each way.
+        #expect(sparks.contains { cos($0.angle) > 0.5 } && sparks.contains { cos($0.angle) < -0.5 })
+        #expect(sparks.contains { sin($0.angle) > 0.5 } && sparks.contains { sin($0.angle) < -0.5 })
+    }
+}
+
 /// A settings store of its own, so tests don't touch the app's.
 private func scratchSettings() -> UserDefaults {
     let name = "LayerCakeTests.\(UUID().uuidString)"

@@ -544,10 +544,13 @@ struct ArtboardView: View {
     }
 
     /// Selects the clicked shape itself, even inside a group; Escape steps out to its groups.
-    /// ⇧ adds it to the selection or takes it out.
+    /// ⇧ adds it to the selection or takes it out. ⌘ also shows it in the Layers panel.
     private func click(_ layer: Layer) {
         let item = layer.id
-        if NSEvent.modifierFlags.contains(.shift) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            document.reveal(item)
+        } else if flags.contains(.shift) {
             // Only items on this artboard can be selected together.
             var items = document.selectedItemIDs.filter(artboard.contains(item:))
             if items.contains(item) { items.remove(item) } else { items.insert(item) }

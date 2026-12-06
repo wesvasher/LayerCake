@@ -237,6 +237,17 @@ final class DesignDocument {
         return id
     }
 
+    /// The last request to show an item in the Layers panel, which opens the groups
+    /// around it, scrolls to its row and sets off sparks there.
+    private(set) var layerReveal: LayerReveal?
+
+    /// Selects an item and asks the Layers panel to show it, however deep in groups it is.
+    func reveal(_ item: UUID) {
+        guard locate(item: item) != nil else { return }
+        selectedItemIDs = [item]
+        layerReveal = LayerReveal(item: item)
+    }
+
     /// The selected artboard's ID, or nil when nothing or a layer is selected.
     /// Setting it selects that artboard.
     var selectedArtboardID: Artboard.ID? {
@@ -1079,4 +1090,11 @@ extension Artboard {
                   frame: CGRect(x: 420, y: 260, width: 200, height: 200), fill: .orange),
         ]
     )
+}
+
+/// A request to show an item in the Layers panel. Each request is new, so asking
+/// again for the same item shows it again.
+struct LayerReveal: Equatable {
+    let item: UUID
+    let id = UUID()
 }
