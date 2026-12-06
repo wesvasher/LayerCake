@@ -71,8 +71,31 @@ struct Layer: Identifiable, Hashable {
     var flipY = false
     /// How see-through it is, from 0 (invisible) to 1 (solid).
     var opacity: CGFloat = 1
-    /// How round its corners are, in points. Only rectangles and images have corners.
-    var cornerRadius: CGFloat = 0
+    /// How round each corner is, in points, as it appears. Only rectangles and images have corners.
+    var cornerRadii: CornerRadii = .zero
+    /// Whether the inspector edits each corner on its own, or all four together.
+    var separateCorners = false
+    /// Whether corners ease into the sides, like iOS icons, instead of being quarter circles.
+    var smoothCorners = false
+    /// How smooth the corners are when `smoothCorners` is on, from 0 to 1. Kept while it's
+    /// off, so turning it back on brings the same amount back.
+    var cornerSmoothing: CGFloat = Layer.iOSCornerSmoothing
+
+    /// The smoothing that looks like iOS app icons.
+    static let iOSCornerSmoothing: CGFloat = 0.6
+
+    /// One radius for every corner: reading it gives the largest; setting it rounds all four.
+    var cornerRadius: CGFloat {
+        get { cornerRadii.largest }
+        set { cornerRadii = CornerRadii(all: newValue) }
+    }
+
+    /// Switches between one radius for all corners and a radius per corner. Going back to
+    /// one radius rounds every corner like the roundest one.
+    mutating func setSeparateCorners(_ separate: Bool) {
+        separateCorners = separate
+        if !separate { cornerRadius = cornerRadii.largest }
+    }
 
     /// Whether it has corners to round.
     var hasCorners: Bool { kind == .rectangle || kind == .image }
@@ -80,8 +103,21 @@ struct Layer: Identifiable, Hashable {
     /// The largest radius its corners can take: half its shorter side.
     var maxCornerRadius: CGFloat { max(min(frame.width, frame.height) / 2, 0) }
 
-    /// The radius it's drawn with: the one set, but no more than half its shorter side.
-    var drawnCornerRadius: CGFloat { hasCorners ? min(max(cornerRadius, 0), maxCornerRadius) : 0 }
+    /// The radii it's drawn with: the ones set, but none more than half its shorter side.
+    var drawnCornerRadii: CornerRadii { hasCorners ? cornerRadii.clamped(to: maxCornerRadius) : .zero }
+
+    /// The roundest corner as drawn.
+    var drawnCornerRadius: CGFloat { drawnCornerRadii.largest }
+
+    /// The smoothing it's drawn with.
+    var drawnCornerSmoothing: CGFloat { smoothCorners ? min(max(cornerSmoothing, 0), 1) : 0 }
+
+    /// The outline its fill or image is clipped to, in its own unflipped box. A flipped
+    /// shape is drawn mirrored, so its radii are mirrored first to land where they're seen.
+    var cornerShape: SmoothRoundedRectangle {
+        SmoothRoundedRectangle(radii: drawnCornerRadii.mirrored(horizontally: flipX, vertically: flipY),
+                               smoothing: drawnCornerSmoothing)
+    }
 
     /// Where this layer appears: its box turned by `rotation` around its middle.
     var corners: [CGPoint] {
@@ -272,11 +308,11 @@ final class DesignDocument {
     /// The last request to zoom the canvas to fit something.
     private(set) var canvasZoom: CanvasZoom?
 
-    /// Selects a frame and asks the canvas to zoom to fit it; for the canvas board,
-    /// everything loose on it.
+    /// Selects a frame and asks the canvas to zoom to fit it. For the canvas board, clears
+    /// the selection, which puts the Layers panel on the canvas, and fits everything loose.
     func zoom(toArtboard id: Artboard.ID) {
         guard let artboard = artboard(withID: id) else { return }
-        selectedArtboardID = id
+        selection = artboard.isCanvas ? nil : .artboard(id)
         let rect = artboard.isCanvas
             ? artboard.contentBounds?.offsetBy(dx: artboard.origin.x, dy: artboard.origin.y)
             : artboard.canvasFrame
@@ -298,16 +334,22 @@ final class DesignDocument {
         set { selection = newValue.map(Selection.artboard) }
     }
 
-    /// The artboard the sidebar's Layers column lists: the selected artboard, else the one
-    /// holding the selected layer, else the current page's first frame, or its canvas
-    /// board when it has no frames.
+    /// The artboard the Layers panel lists: the selected artboard, else the one holding
+    /// the selected layer. With nothing selected it's the canvas: its canvas board, or nil
+    /// when nothing is loose on it yet (see `isCanvasFocused`).
     var focusedArtboardID: Artboard.ID? {
         switch selection {
         case .artboard(let id): return id
         case .items(let ids):
             return ids.lazy.compactMap { self.locate(item: $0) }.first.map { pages[$0.page].artboards[$0.artboard].id }
-        case nil: return (frames.first ?? artboards.first)?.id
+        case nil: return canvasBoard?.id
         }
+    }
+
+    /// Whether the Layers panel is on the canvas rather than a frame: with nothing
+    /// selected, or with loose shapes selected.
+    var isCanvasFocused: Bool {
+        focusedArtboardID.flatMap(artboard(withID:)).map(\.isCanvas) ?? true
     }
 
     /// The current page's frames, without its canvas board.
@@ -508,29 +550,36 @@ final class DesignDocument {
         return artboard.id
     }
 
-    /// Adds a new shape of `kind` in the middle of the focused frame, on top of everything
-    /// else in it, and selects it. Returns nil when the page has no frames.
+    /// Adds a new shape of `kind` on top of everything else and selects it: in the middle
+    /// of the focused frame, or loose on the canvas centred on `canvasMiddle` (the middle
+    /// of the view) when the canvas is focused.
     @discardableResult
-    func addShape(_ kind: Layer.Kind, undoManager: UndoManager?) -> Layer.ID? {
-        guard let id = focusedArtboardID, let (p, a) = locate(artboard: id) else { return nil }
-        let artboard = pages[p].artboards[a]
+    func addShape(_ kind: Layer.Kind, canvasMiddle: CGPoint, undoManager: UndoManager?) -> Layer.ID? {
         let size = kind.defaultSize
-        let layer = Layer(
-            name: Self.nextName(kind.title, existing: artboard.layers.map(\.name)),
-            kind: kind,
-            frame: CGRect(
-                x: ((artboard.size.width - size.width) / 2).rounded(),
-                y: ((artboard.size.height - size.height) / 2).rounded(),
-                width: size.width,
-                height: size.height
-            ),
-            fill: kind.defaultFill
-        )
+        var added: Layer.ID?
         changeStructure(actionName: "Add \(kind.title)", undoManager: undoManager) {
-            pages[p].artboards[a].layers.append(layer)
+            let a: Int
+            let middle: CGPoint
+            if !isCanvasFocused, let id = focusedArtboardID, let (_, index) = locate(artboard: id) {
+                a = index
+                middle = CGPoint(x: artboards[a].size.width / 2, y: artboards[a].size.height / 2)
+            } else {
+                // The canvas board sits at the canvas's origin, so this is a canvas position.
+                a = canvasBoardIndex()
+                middle = canvasMiddle
+            }
+            let layer = Layer(
+                name: Self.nextName(kind.title, existing: artboards[a].layers.map(\.name)),
+                kind: kind,
+                frame: CGRect(x: (middle.x - size.width / 2).rounded(), y: (middle.y - size.height / 2).rounded(),
+                              width: size.width, height: size.height),
+                fill: kind.defaultFill
+            )
+            artboards[a].layers.append(layer)
             selectedLayerID = layer.id
+            added = layer.id
         }
-        return layer.id
+        return added
     }
 
     /// How far apart images dropped together are placed, down and to the right.
@@ -646,9 +695,11 @@ final class DesignDocument {
             if horizontally {
                 layer.frame.origin.x = 2 * pivot.x - layer.frame.maxX
                 layer.flipX.toggle()
+                layer.cornerRadii = layer.cornerRadii.mirrored(horizontally: true, vertically: false)
             } else {
                 layer.frame.origin.y = 2 * pivot.y - layer.frame.maxY
                 layer.flipY.toggle()
+                layer.cornerRadii = layer.cornerRadii.mirrored(horizontally: false, vertically: true)
             }
             // A mirror turns the other way: mirroring after turning by θ is turning by -θ after mirroring.
             layer.rotation = Layer.normalizedRotation(-layer.rotation)

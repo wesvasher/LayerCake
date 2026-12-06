@@ -95,7 +95,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing
     }
 
     init(from decoder: Decoder) throws {
@@ -114,7 +114,12 @@ extension Layer: Codable {
             flipX: try c.decodeIfPresent(Bool.self, forKey: .flipX) ?? false,
             flipY: try c.decodeIfPresent(Bool.self, forKey: .flipY) ?? false,
             opacity: try c.decodeIfPresent(CGFloat.self, forKey: .opacity) ?? 1,
-            cornerRadius: try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? 0
+            // Older files have one radius for all four corners.
+            cornerRadii: try c.decodeIfPresent(CornerRadii.self, forKey: .cornerRadii)
+                ?? CornerRadii(all: try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? 0),
+            separateCorners: try c.decodeIfPresent(Bool.self, forKey: .separateCorners) ?? false,
+            smoothCorners: try c.decodeIfPresent(Bool.self, forKey: .smoothCorners) ?? false,
+            cornerSmoothing: try c.decodeIfPresent(CGFloat.self, forKey: .cornerSmoothing) ?? Layer.iOSCornerSmoothing
         )
     }
 
@@ -134,7 +139,15 @@ extension Layer: Codable {
         if flipX { try c.encode(flipX, forKey: .flipX) }
         if flipY { try c.encode(flipY, forKey: .flipY) }
         if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
-        if cornerRadius != 0 { try c.encode(cornerRadius, forKey: .cornerRadius) }
+        // Equal corners keep the old single radius, so older copies of the app can read them.
+        if cornerRadii.areEqual {
+            if cornerRadius != 0 { try c.encode(cornerRadius, forKey: .cornerRadius) }
+        } else {
+            try c.encode(cornerRadii, forKey: .cornerRadii)
+        }
+        if separateCorners { try c.encode(separateCorners, forKey: .separateCorners) }
+        if smoothCorners { try c.encode(smoothCorners, forKey: .smoothCorners) }
+        if cornerSmoothing != Layer.iOSCornerSmoothing { try c.encode(cornerSmoothing, forKey: .cornerSmoothing) }
     }
 }
 

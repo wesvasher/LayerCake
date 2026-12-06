@@ -116,6 +116,9 @@ final class CanvasCamera {
 
     private var middle: CGPoint { CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2) }
 
+    /// The canvas point in the middle of the view.
+    var visibleMiddle: CGPoint { viewport.canvasPoint(for: middle) }
+
     /// Zooms by `factor` around the middle of the canvas.
     func zoom(by factor: CGFloat) {
         withAnimation(.snappy(duration: 0.2)) { viewport = viewport.zoomed(by: factor, around: middle) }

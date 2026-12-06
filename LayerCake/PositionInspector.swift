@@ -170,26 +170,31 @@ struct SizeSection: View {
     }
 }
 
-/// The inspector's Appearance section for one shape: a button to hide or show it, its
-/// opacity in percent, and for rectangles and images, how round its corners are.
+/// The inspector's Appearance section for one shape: a button to hide or show it and its
+/// opacity in percent. Rectangles and images also get a corner row, like Figma's: the
+/// radius for all corners, corner smoothing with an on/off button and its percentage, and
+/// a button that splits the radius into one box per corner.
 struct AppearanceSection: View {
     let document: DesignDocument
     let layer: Layer
     @Environment(\.undoManager) private var undoManager
     @State private var scrubOrigin: Layer?
 
+    /// The shape as it is now, rather than when the inspector last drew.
+    private var current: Layer { document.layer(withID: layer.id) ?? layer }
+
     var body: some View {
         Section {
-            HStack(spacing: 8) {
-                layerBox(systemImage: "checkerboard.rectangle", suffix: "%", help: "Opacity",
-                         \.opacity, action: "Change Opacity", minimum: 0, maximum: 100,
-                         toShown: { $0 * 100 }, fromShown: { $0 / 100 })
-                if layer.hasCorners {
-                    layerBox(systemImage: "viewfinder", suffix: nil, help: "Corner radius",
-                             \.cornerRadius, action: "Change Corner Radius", minimum: 0,
-                             maximum: document.layer(withID: layer.id)?.maxCornerRadius)
-                } else {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    layerBox(help: "Opacity", action: "Change Opacity", suffix: "%", maximum: 100,
+                             get: { $0.opacity * 100 }, set: { $0.opacity = $1 / 100 }) {
+                        Image(systemName: "checkerboard.rectangle")
+                    }
                     Color.clear.frame(maxWidth: .infinity, minHeight: 28)
+                }
+                if layer.hasCorners {
+                    cornerRows
                 }
             }
             .padding(.vertical, 4)
@@ -197,7 +202,7 @@ struct AppearanceSection: View {
             HStack {
                 Text("Appearance")
                 Spacer()
-                let hidden = document.layer(withID: layer.id)?.isHidden ?? false
+                let hidden = current.isHidden
                 Button {
                     document.setHidden(layer.id, !hidden, undoManager: undoManager)
                 } label: {
@@ -209,36 +214,203 @@ struct AppearanceSection: View {
         }
     }
 
-    /// A box editing one of the layer's numbers, shown as `toShown` of the stored value.
-    private func layerBox(
-        systemImage: String, suffix: String?, help: String,
-        _ keyPath: WritableKeyPath<Layer, CGFloat>, action: String,
-        minimum: CGFloat, maximum: CGFloat? = nil,
-        toShown: @escaping (CGFloat) -> CGFloat = { $0 }, fromShown: @escaping (CGFloat) -> CGFloat = { $0 }
+    // MARK: - Corners
+
+    @ViewBuilder
+    private var cornerRows: some View {
+        let shape = current
+        let maximum = shape.maxCornerRadius
+        HStack(spacing: 8) {
+            layerBox(help: "Corner radius", action: "Change Corner Radius", maximum: maximum,
+                     isMixed: !shape.cornerRadii.areEqual,
+                     get: { $0.cornerRadius }, set: { $0.cornerRadius = $1 }) {
+                CornerGlyph()
+            }
+            smoothingBox(shape)
+            ToggleIconButton(symbol: "viewfinder", isOn: shape.separateCorners,
+                             help: shape.separateCorners ? "Use one radius for all corners" : "Set each corner's radius") {
+                document.updateLayer(layer.id, actionName: "Change Corner Radius", undoManager: undoManager) {
+                    $0.setSeparateCorners(!shape.separateCorners)
+                }
+            }
+        }
+        if shape.separateCorners {
+            HStack(spacing: 8) {
+                cornerBox(.init(x: -1, y: -1), "Top left", maximum: maximum)
+                cornerBox(.init(x: 1, y: -1), "Top right", maximum: maximum)
+            }
+            HStack(spacing: 8) {
+                cornerBox(.init(x: -1, y: 1), "Bottom left", maximum: maximum)
+                cornerBox(.init(x: 1, y: 1), "Bottom right", maximum: maximum)
+            }
+        }
+    }
+
+    /// One corner's own radius.
+    private func cornerBox(_ corner: ResizeHandle, _ name: String, maximum: CGFloat) -> some View {
+        layerBox(help: "\(name) radius", action: "Change Corner Radius", maximum: maximum,
+                 get: { $0.cornerRadii[corner] }, set: { $0.cornerRadii[corner] = $1 }) {
+            CornerGlyph(corner: corner)
+        }
+    }
+
+    /// Corner smoothing: a button turning it on and off, and how much, in percent. Changing
+    /// the amount turns it on.
+    private func smoothingBox(_ shape: Layer) -> some View {
+        let id = layer.id
+        let action = "Change Corner Smoothing"
+        let value = Binding<CGFloat>(
+            get: { (document.layer(withID: id)?.cornerSmoothing ?? 0) * 100 },
+            set: { shown in
+                document.updateLayer(id, actionName: action, undoManager: undoManager) {
+                    $0.cornerSmoothing = shown / 100
+                    $0.smoothCorners = true
+                }
+            }
+        )
+        return HStack(spacing: 6) {
+            Button {
+                document.updateLayer(id, actionName: shape.smoothCorners ? "Turn Off Corner Smoothing" : "Turn On Corner Smoothing",
+                                     undoManager: undoManager) { $0.smoothCorners.toggle() }
+            } label: {
+                Image(systemName: shape.smoothCorners ? "app.fill" : "app")
+                    .foregroundStyle(shape.smoothCorners ? Color.accentColor : .secondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(shape.smoothCorners ? "Turn off corner smoothing" : "Smooth the corners, like iOS icons")
+            ScrubbableNumberField(
+                label: "Corner smoothing", value: value, minimum: 0, maximum: 100, scrubs: false,
+                onScrubBegan: { scrubOrigin = document.layer(withID: id) },
+                onScrubChanged: { shown in
+                    document.updateLayerLive(id) { $0.cornerSmoothing = shown / 100; $0.smoothCorners = true }
+                },
+                onScrubEnded: { endScrub(action) }
+            )
+            .textFieldStyle(.plain)
+            .labelsHidden()
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(shape.smoothCorners ? .primary : .secondary)
+            Text("%").foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .inspectorBox()
+        .contentShape(Rectangle())
+        .scrubbable(value: value.wrappedValue, minimum: 0, maximum: 100,
+                    onBegan: { scrubOrigin = document.layer(withID: id) },
+                    onChanged: { shown in
+                        document.updateLayerLive(id) { $0.cornerSmoothing = shown / 100; $0.smoothCorners = true }
+                    },
+                    onEnded: { endScrub(action) })
+        .help("Corner smoothing")
+    }
+
+    // MARK: - Boxes
+
+    /// A box editing one of the layer's numbers, as it's shown in the box.
+    private func layerBox<Icon: View>(
+        help: String, action: String, suffix: String? = nil, maximum: CGFloat? = nil, isMixed: Bool = false,
+        get: @escaping (Layer) -> CGFloat, set: @escaping (inout Layer, CGFloat) -> Void,
+        @ViewBuilder icon: () -> Icon
     ) -> some View {
         let id = layer.id
         return NumberBox(
-            label: help, systemImage: systemImage, suffix: suffix,
+            label: help, icon: AnyView(icon()), suffix: suffix,
             value: Binding(
-                get: { toShown(document.layer(withID: id)?[keyPath: keyPath] ?? 0) },
+                get: { document.layer(withID: id).map(get) ?? 0 },
                 set: { shown in
-                    document.updateLayer(id, actionName: action, undoManager: undoManager) {
-                        $0[keyPath: keyPath] = fromShown(shown)
-                    }
+                    document.updateLayer(id, actionName: action, undoManager: undoManager) { set(&$0, shown) }
                 }
             ),
-            minimum: minimum,
+            minimum: 0,
             maximum: maximum,
+            isMixed: isMixed,
             onScrubBegan: { scrubOrigin = document.layer(withID: id) },
-            onScrubChanged: { shown in document.updateLayerLive(id) { $0[keyPath: keyPath] = fromShown(shown) } },
-            onScrubEnded: {
-                if let start = scrubOrigin {
-                    document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
-                }
-                scrubOrigin = nil
-            }
+            onScrubChanged: { shown in document.updateLayerLive(id) { set(&$0, shown) } },
+            onScrubEnded: { endScrub(action) }
         )
         .help(help)
+    }
+
+    private func endScrub(_ action: String) {
+        if let start = scrubOrigin {
+            document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
+        }
+        scrubOrigin = nil
+    }
+}
+
+/// A small mark for a corner: a rounded corner bracket, turned to face `corner`. With no
+/// corner it shows all four, for a radius that rounds every corner.
+struct CornerGlyph: View {
+    var corner: ResizeHandle? = nil
+
+    var body: some View {
+        Group {
+            if let corner {
+                OneCorner()
+                    .stroke(.secondary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                    .rotationEffect(.degrees(Self.angle(for: corner)))
+            } else {
+                ZStack {
+                    ForEach(CornerRadii.corners, id: \.self) { corner in
+                        OneCorner()
+                            .stroke(.secondary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                            .frame(width: 5, height: 5)
+                            .rotationEffect(.degrees(Self.angle(for: corner)))
+                            .offset(x: CGFloat(corner.x) * 3.5, y: CGFloat(corner.y) * 3.5)
+                    }
+                }
+            }
+        }
+        .frame(width: 12, height: 12)
+    }
+
+    /// How far the top-left mark turns to face `corner`.
+    private static func angle(for corner: ResizeHandle) -> Double {
+        switch (corner.x < 0, corner.y < 0) {
+        case (true, true): 0
+        case (false, true): 90
+        case (false, false): 180
+        case (true, false): 270
+        }
+    }
+
+    /// A rounded top-left corner.
+    private struct OneCorner: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            let r = rect.width * 0.6
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+            path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            return path
+        }
+    }
+}
+
+/// A square icon button that stays highlighted while it's on, like Figma's
+/// independent-corners button.
+struct ToggleIconButton: View {
+    let symbol: String
+    let isOn: Bool
+    let help: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .foregroundStyle(isOn ? Color.accentColor : .primary)
+                .frame(width: 28, height: 28)
+                .background(isOn ? Color.accentColor.opacity(0.18) : isHovered ? Color.primary.opacity(0.1) : IconButtonGroup.fill,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -247,23 +419,29 @@ struct AppearanceSection: View {
 struct NumberBox: View {
     var label: String
     var systemImage: String? = nil
+    /// Shown in place of the label or symbol.
+    var icon: AnyView? = nil
     var suffix: String? = nil
     @Binding var value: CGFloat
     var minimum: CGFloat? = nil
     var maximum: CGFloat? = nil
+    /// Shows "Mixed" in place of the number.
+    var isMixed = false
     var onScrubBegan: () -> Void
     var onScrubChanged: (CGFloat) -> Void
     var onScrubEnded: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            if let systemImage {
+            if let icon {
+                icon.foregroundStyle(.secondary)
+            } else if let systemImage {
                 Image(systemName: systemImage).foregroundStyle(.secondary)
             } else {
                 Text(label).foregroundStyle(.secondary)
             }
             ScrubbableNumberField(
-                label: label, value: $value, minimum: minimum, maximum: maximum, scrubs: false,
+                label: label, value: $value, minimum: minimum, maximum: maximum, scrubs: false, isMixed: isMixed,
                 onScrubBegan: onScrubBegan, onScrubChanged: onScrubChanged, onScrubEnded: onScrubEnded
             )
             .textFieldStyle(.plain)

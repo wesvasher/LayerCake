@@ -39,7 +39,8 @@ struct LayersPanel: View {
     var body: some View {
         let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
         VStack(spacing: 0) {
-            titleBar(frameName: artboard?.name, isCanvas: artboard?.isCanvas ?? false)
+            // Nothing selected and nothing loose yet still shows the (empty) canvas.
+            titleBar(frameName: artboard?.name ?? Artboard.canvasName, isCanvas: document.isCanvasFocused)
                 // Above the list, so a row scrolled up under it can't take its clicks.
                 .zIndex(1)
             if !isCollapsed {
@@ -130,17 +131,20 @@ struct LayersPanel: View {
             Picker("Frame", selection: Binding(
                 get: { document.focusedArtboardID },
                 // Picking a frame also zooms the canvas to it.
-                set: { if let id = $0 { document.zoom(toArtboard: id) } }
+                // Nil is the canvas before anything is loose on it: nothing to zoom to.
+                set: { id in
+                    if let id { document.zoom(toArtboard: id) } else { document.selection = nil }
+                }
             )) {
                 ForEach(document.frames) { artboard in
                     Label(artboard.name, systemImage: Self.frameSymbol)
                         .tag(Optional(artboard.id))
                 }
-                if let canvas = document.canvasBoard, !canvas.layers.isEmpty {
-                    Divider()
-                    Label(Artboard.canvasName, systemImage: Self.canvasSymbol)
-                        .tag(Optional(canvas.id))
-                }
+                Divider()
+                // With nothing loose yet there's no canvas board, so it goes by nil, which
+                // is what the focus is with nothing selected.
+                Label(Artboard.canvasName, systemImage: Self.canvasSymbol)
+                    .tag(document.canvasBoard?.id)
             }
             .pickerStyle(.inline)
             .labelsHidden()
@@ -236,7 +240,7 @@ struct LayersPanel: View {
         }
         .overlay {
             if artboard == nil || artboard?.layers.isEmpty == true {
-                Text(artboard == nil ? "No frames on this page." : "No layers in this frame.")
+                Text(document.isCanvasFocused ? "Nothing on the canvas outside frames." : "No layers in this frame.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding()

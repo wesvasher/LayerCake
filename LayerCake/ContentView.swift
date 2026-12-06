@@ -86,11 +86,10 @@ struct DocumentWindow: View {
                             Button("Frame", systemImage: "number") { tool = .frame }
                             Divider()
                             ForEach(Layer.Kind.shapes, id: \.self) { kind in
+                                // Into the frame the Layers panel shows, or loose in the middle of the view.
                                 Button(kind.title, systemImage: kind.systemImage) {
-                                    document.addShape(kind, undoManager: undoManager)
+                                    document.addShape(kind, canvasMiddle: camera.visibleMiddle, undoManager: undoManager)
                                 }
-                                // Shapes need a frame to go in.
-                                .disabled(document.focusedArtboardID == nil)
                             }
                         } label: {
                             Label("Add", systemImage: "plus")
@@ -782,12 +781,13 @@ struct ArtboardView: View {
     }
 
     /// Small round handles just inside each corner of a selected rectangle or image, like
-    /// Figma's. Dragging one toward the middle rounds all four corners; each handle sits
-    /// where the curve starts, and never closer to its corner than a few points.
+    /// Figma's. Dragging one toward the middle rounds all four corners, or only its own
+    /// when the shape's corners are set separately. Each handle sits where its corner's
+    /// curve starts, and never closer to the corner than a few points.
     private func radiusHandles(for layer: Layer) -> some View {
-        let corners = ResizeHandle.allCases.filter(\.isCorner)
-        let inset = max(layer.drawnCornerRadius, 12 / zoom)
-        return ForEach(corners, id: \.self) { corner in
+        let radii = layer.drawnCornerRadii
+        return ForEach(CornerRadii.corners, id: \.self) { corner in
+            let inset = max(radii[corner], 12 / zoom)
             let point = corner.point(on: layer.frame)
             let inside = CGPoint(x: point.x - CGFloat(corner.x) * inset, y: point.y - CGFloat(corner.y) * inset)
             Circle()
@@ -808,7 +808,9 @@ struct ArtboardView: View {
                 if radiusOrigin?.id != layer.id { radiusOrigin = layer }
                 guard let start = radiusOrigin else { return }
                 let radius = Self.cornerRadius(for: start, corner: corner, pointer: value.location)
-                document.updateLayerLive(start.id) { $0.cornerRadius = radius }
+                document.updateLayerLive(start.id) { layer in
+                    if layer.separateCorners { layer.cornerRadii[corner] = radius } else { layer.cornerRadius = radius }
+                }
             }
             .onEnded { _ in
                 if let start = radiusOrigin {
@@ -975,13 +977,13 @@ struct ArtboardView: View {
     private func shape(for layer: Layer) -> some View {
         Group {
             switch layer.kind {
-            case .rectangle: RoundedRectangle(cornerRadius: layer.drawnCornerRadius).fill(layer.fill)
+            case .rectangle: layer.cornerShape.fill(layer.fill)
             case .line: Rectangle().fill(layer.fill)
             case .ellipse: Ellipse().fill(layer.fill)
             case .arrow: ArrowShape().fill(layer.fill)
             case .image:
                 ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] }, zoom: zoom)
-                    .clipShape(RoundedRectangle(cornerRadius: layer.drawnCornerRadius))
+                    .clipShape(layer.cornerShape)
             }
         }
         .opacity(layer.opacity)

@@ -88,13 +88,17 @@ struct ScrubbableNumberField: View {
     var maximum: CGFloat? = nil
     /// Off when a larger view around the field does the scrubbing.
     var scrubs = true
+    /// Shows "Mixed" instead of a number, when the things it edits differ. Typing a number
+    /// still sets them all.
+    var isMixed = false
     var onScrubBegan: () -> Void
     /// The new value, each time the pointer moves.
     var onScrubChanged: (CGFloat) -> Void
     var onScrubEnded: () -> Void
 
     var body: some View {
-        let field = TextField(label, value: clampedValue, format: .number.precision(.fractionLength(0...2)))
+        let field = TextField(label, value: clampedValue, format: .number.precision(.fractionLength(0...2)),
+                              prompt: Text("Mixed"))
         if scrubs {
             field.scrubbable(value: value, minimum: minimum, maximum: maximum, onBegan: onScrubBegan,
                              onChanged: onScrubChanged, onEnded: onScrubEnded)
@@ -103,10 +107,14 @@ struct ScrubbableNumberField: View {
         }
     }
 
-    private var clampedValue: Binding<Double> {
+    private var clampedValue: Binding<Double?> {
         Binding(
-            get: { Double(value) },
-            set: { value = min(max(CGFloat($0), minimum ?? -.infinity), maximum ?? .infinity) }
+            get: { isMixed ? nil : Double(value) },
+            set: { typed in
+                // Clearing the field leaves the value as it was.
+                guard let typed else { return }
+                value = min(max(CGFloat(typed), minimum ?? -.infinity), maximum ?? .infinity)
+            }
         )
     }
 }

@@ -636,8 +636,9 @@ struct PageTests {
         let first = document.artboards[0]
         let second = document.addArtboard(undoManager: nil)
 
+        // Nothing selected: the canvas, which has nothing loose on it yet.
         document.selection = nil
-        #expect(document.focusedArtboardID == first.id)
+        #expect(document.focusedArtboardID == nil && document.isCanvasFocused)
         document.selectedArtboardID = second
         #expect(document.focusedArtboardID == second)
         document.selectedLayerID = first.layers[1].id
@@ -1076,14 +1077,14 @@ struct AddShapeTests {
     @Test func newShapesGoInTheMiddleOfTheFrameOnTop() throws {
         let document = DesignDocument.untitled()
         let undo = UndoManager()
-        let id = try #require(document.addShape(.rectangle, undoManager: undo))
+        let id = try #require(document.addShapeInFrame(.rectangle, undoManager: undo))
         let artboard = document.artboards[0]
         #expect(artboard.layers.last?.id == id)
         #expect(artboard.layers.last?.name == "Rectangle 1")
         #expect(artboard.layers.last?.frame == CGRect(x: 350, y: 250, width: 100, height: 100))
         #expect(document.selectedLayerID == id)
 
-        document.addShape(.rectangle, undoManager: undo)
+        document.addShapeInFrame(.rectangle, undoManager: undo)
         #expect(document.artboards[0].layers.last?.name == "Rectangle 2")
         undo.undo()
         undo.undo()
@@ -1092,21 +1093,37 @@ struct AddShapeTests {
 
     @Test func linesAndArrowsAreThinAndWide() throws {
         let document = DesignDocument.untitled()
-        let line = try #require(document.addShape(.line, undoManager: nil))
-        let arrow = try #require(document.addShape(.arrow, undoManager: nil))
+        let line = try #require(document.addShapeInFrame(.line, undoManager: nil))
+        let arrow = try #require(document.addShapeInFrame(.arrow, undoManager: nil))
         #expect(document.layer(withID: line)?.frame.size == CGSize(width: 200, height: 2))
         #expect(document.layer(withID: arrow)?.frame.size == CGSize(width: 200, height: 16))
         #expect(document.layer(withID: arrow)?.name == "Arrow 1")
     }
 
-    @Test func noShapeWithoutAFrame() {
-        let document = DesignDocument(artboards: [])
-        #expect(document.addShape(.ellipse, undoManager: nil) == nil)
+    @Test func withNothingSelectedShapesGoLooseInTheMiddleOfTheView() throws {
+        let document = DesignDocument.untitled()
+        #expect(document.isCanvasFocused)
+        let id = try #require(document.addShape(.ellipse, canvasMiddle: CGPoint(x: 2000, y: 1000), undoManager: nil))
+        let canvas = try #require(document.canvasBoard)
+        #expect(canvas.layers.map(\.id) == [id])
+        #expect(canvas.layers[0].frame == CGRect(x: 1950, y: 950, width: 100, height: 100))
+        // Selecting it keeps the Layers panel on the canvas.
+        #expect(document.focusedArtboardID == canvas.id && document.isCanvasFocused)
+        // With nothing selected the panel shows the canvas, not the first frame.
+        document.selection = nil
+        #expect(document.focusedArtboardID == canvas.id)
+    }
+
+    @Test func withNoLooseShapesTheCanvasIsStillFocused() {
+        let document = DesignDocument(artboards: [Artboard.sample])
+        #expect(document.focusedArtboardID == nil && document.isCanvasFocused)
+        document.selectedArtboardID = document.artboards[0].id
+        #expect(!document.isCanvasFocused)
     }
 
     @Test func allShapeKindsSave() throws {
         let document = DesignDocument.untitled()
-        for kind in Layer.Kind.shapes { document.addShape(kind, undoManager: nil) }
+        for kind in Layer.Kind.shapes { document.addShapeInFrame(kind, undoManager: nil) }
         let loaded = DesignDocument.untitled()
         loaded.load(try DesignFile.decoded(from: document.file.encoded()))
         #expect(loaded.artboards[0].layers.map(\.kind) == Layer.Kind.shapes)
@@ -1316,7 +1333,7 @@ struct ImageScaleTests {
 
     @Test func shapesAreLeftAlone() throws {
         let document = DesignDocument.untitled()
-        let id = try #require(document.addShape(.rectangle, undoManager: nil))
+        let id = try #require(document.addShapeInFrame(.rectangle, undoManager: nil))
         document.setImageSize(id, divisor: 2, undoManager: nil)
         #expect(document.layer(withID: id)?.frame.size == CGSize(width: 100, height: 100))
     }
@@ -1649,8 +1666,8 @@ struct MoveBetweenFramesTests {
         let b = Artboard(name: "B", origin: CGPoint(x: 500, y: 100), size: CGSize(width: 400, height: 400), layers: [])
         let document = DesignDocument(artboards: [a, b], settings: scratchSettings())
         document.selectedArtboardID = a.id
-        let one = try #require(document.addShape(.rectangle, undoManager: nil))
-        let two = try #require(document.addShape(.ellipse, undoManager: nil))
+        let one = try #require(document.addShapeInFrame(.rectangle, undoManager: nil))
+        let two = try #require(document.addShapeInFrame(.ellipse, undoManager: nil))
         let group = try #require(document.group([one, two], undoManager: nil))
         let before = try #require(document.layer(withID: one)).frame
 
@@ -1665,7 +1682,7 @@ struct MoveBetweenFramesTests {
 
     @Test func movingIntoTheSameFrameDoesNothing() throws {
         let document = DesignDocument.untitled(settings: scratchSettings())
-        let id = try #require(document.addShape(.rectangle, undoManager: nil))
+        let id = try #require(document.addShapeInFrame(.rectangle, undoManager: nil))
         #expect(!document.transferItemsLive([id], to: document.artboards[0].id))
     }
 }
@@ -1834,6 +1851,116 @@ struct AppearanceTests {
     }
 }
 
+@MainActor
+struct CornerTests {
+    private let rect = Layer(name: "R", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 200, height: 100), fill: .gray)
+    private let topLeft = ResizeHandle(x: -1, y: -1), topRight = ResizeHandle(x: 1, y: -1)
+    private let bottomRight = ResizeHandle(x: 1, y: 1), bottomLeft = ResizeHandle(x: -1, y: 1)
+
+    @Test func eachCornerHasItsOwnRadius() {
+        var layer = rect
+        layer.cornerRadii[topLeft] = 10
+        layer.cornerRadii[bottomRight] = 70
+        #expect(layer.cornerRadii == CornerRadii(topLeft: 10, topRight: 0, bottomRight: 70, bottomLeft: 0))
+        // Each is held to half the shorter side on its own.
+        #expect(layer.drawnCornerRadii == CornerRadii(topLeft: 10, topRight: 0, bottomRight: 50, bottomLeft: 0))
+        // One radius for all reads as the roundest, and sets all four.
+        #expect(layer.cornerRadius == 70)
+        layer.cornerRadius = 8
+        #expect(layer.cornerRadii == CornerRadii(all: 8))
+    }
+
+    @Test func goingBackToOneRadiusUsesTheRoundestCorner() {
+        var layer = rect
+        layer.setSeparateCorners(true)
+        layer.cornerRadii = CornerRadii(topLeft: 4, topRight: 30, bottomRight: 12, bottomLeft: 0)
+        layer.setSeparateCorners(false)
+        #expect(!layer.separateCorners && layer.cornerRadii == CornerRadii(all: 30))
+    }
+
+    @Test func flippingKeepsEachRadiusOnTheCornerItsOn() throws {
+        var layer = rect
+        layer.cornerRadii = CornerRadii(topLeft: 40, topRight: 0, bottomRight: 0, bottomLeft: 0)
+        let document = DesignDocument(artboards: [Artboard(name: "F", size: CGSize(width: 400, height: 300), layers: [layer])],
+                                      settings: scratchSettings())
+        document.flip([layer.id], horizontally: true, undoManager: nil)
+        let flipped = try #require(document.layer(withID: layer.id))
+        // The round corner moves to the top right, where the flip puts it...
+        #expect(flipped.cornerRadii == CornerRadii(topLeft: 0, topRight: 40, bottomRight: 0, bottomLeft: 0))
+        // ...which is the top left of the shape before it's drawn mirrored.
+        #expect(flipped.cornerShape.radii == CornerRadii(topLeft: 40, topRight: 0, bottomRight: 0, bottomLeft: 0))
+        document.flip([layer.id], horizontally: false, undoManager: nil)
+        #expect(document.layer(withID: layer.id)?.cornerRadii == CornerRadii(topLeft: 0, topRight: 0, bottomRight: 40, bottomLeft: 0))
+    }
+
+    @Test func cornersAndSmoothingSave() throws {
+        var layer = rect
+        layer.cornerRadii = CornerRadii(topLeft: 1, topRight: 2, bottomRight: 3, bottomLeft: 4)
+        layer.separateCorners = true
+        layer.smoothCorners = true
+        layer.cornerSmoothing = 0.8
+        let document = DesignDocument(artboards: [Artboard(name: "F", size: CGSize(width: 400, height: 300), layers: [layer])],
+                                      settings: scratchSettings())
+        let loaded = DesignDocument.untitled(settings: scratchSettings())
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        let saved = try #require(loaded.layer(withID: layer.id))
+        #expect(saved.cornerRadii == layer.cornerRadii && saved.separateCorners)
+        #expect(saved.smoothCorners && saved.cornerSmoothing == 0.8)
+    }
+
+    @Test func equalCornersSaveAsOneRadius() throws {
+        var layer = rect
+        layer.cornerRadius = 9
+        // Saved the old way, as one radius, so older copies of the app can read it...
+        let data = try JSONEncoder().encode(layer)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["cornerRadius"] as? Double == 9 && json["cornerRadii"] == nil)
+        #expect(json["smoothCorners"] == nil && json["cornerSmoothing"] == nil)
+        // ...and read back as nine on every corner.
+        let loaded = try JSONDecoder().decode(Layer.self, from: data)
+        #expect(loaded.cornerRadii == CornerRadii(all: 9) && !loaded.separateCorners && !loaded.smoothCorners)
+        #expect(loaded.cornerSmoothing == Layer.iOSCornerSmoothing)
+    }
+
+    @Test func aSmoothCornerReachesFurtherAlongTheSides() {
+        // 60% smoothing on a 20-point radius starts the curve 32 points from the corner.
+        let smooth = SmoothRoundedRectangle.cornerShape(radius: 20, smoothing: 0.6, budget: 50)
+        #expect(abs(smooth.p - 32) < 0.001)
+        // The pieces meet: the lead ends where the arc starts, and the arc where the trail starts.
+        let lead = smooth.curves[0], arc = smooth.curves[1], trail = smooth.curves[2]
+        let leadEnd = lead.to
+        // The arc starts on its circle (centered 20 in from the corner) at the lead's end.
+        #expect(abs(hypot(leadEnd.x + 20, leadEnd.y - 20) - 20) < 0.001)
+        #expect(abs(arc.to.x + leadEnd.y) < 0.001 && abs(arc.to.y + leadEnd.x) < 0.001)
+        #expect(trail.to == CGPoint(x: 0, y: smooth.p))
+        // A plain corner is just a quarter circle.
+        let plain = SmoothRoundedRectangle.cornerShape(radius: 20, smoothing: 0, budget: 50)
+        #expect(plain.p == 20 && plain.curves.count == 1)
+    }
+
+    @Test func smoothingGivesWayWhenThereIsNoRoom() {
+        // A 50-point radius on a 100-point square already fills the side: no room to smooth.
+        let full = SmoothRoundedRectangle.cornerShape(radius: 50, smoothing: 0.6, budget: 50)
+        #expect(full.p == 50 && full.curves.count == 1)
+        // A 40-point radius has 10 points to spare: smoothing shrinks to 25%.
+        let some = SmoothRoundedRectangle.cornerShape(radius: 40, smoothing: 0.6, budget: 50)
+        #expect(some.p == 50)
+    }
+
+    @Test func theOutlineFillsItsBox() {
+        let shape = SmoothRoundedRectangle(radii: CornerRadii(topLeft: 0, topRight: 30, bottomRight: 10, bottomLeft: 50), smoothing: 0.6)
+        let box = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let bounds = shape.path(in: box).boundingRect
+        #expect(abs(bounds.minX) < 0.001 && abs(bounds.minY) < 0.001)
+        #expect(abs(bounds.maxX - 200) < 0.001 && abs(bounds.maxY - 100) < 0.001)
+        // The square corner is still filled; the round ones are cut away.
+        let path = shape.path(in: box)
+        #expect(path.contains(CGPoint(x: 0.5, y: 0.5)))
+        #expect(!path.contains(CGPoint(x: 199.5, y: 0.5)))
+        #expect(!path.contains(CGPoint(x: 0.5, y: 99.5)))
+    }
+}
+
 struct ZoomToolTests {
     @Test func aRectangleFillsTheViewCentred() {
         let viewport = CanvasViewport().fitting(CGRect(x: 100, y: 100, width: 200, height: 100), in: CGSize(width: 800, height: 600))
@@ -1928,5 +2055,15 @@ struct ZoomToolTests {
         #expect(tiny.zoom == CanvasViewport.zoomRange.upperBound)
         let empty = CanvasViewport(pan: CGSize(width: 5, height: 5), zoom: 2)
         #expect(empty.fitting(.zero, in: CGSize(width: 800, height: 600)) == empty)
+    }
+}
+
+extension DesignDocument {
+    /// Adds a shape to the focused frame, or the first frame when nothing is selected,
+    /// for tests that just need a shape in a frame.
+    @discardableResult
+    func addShapeInFrame(_ kind: Layer.Kind, undoManager: UndoManager?) -> Layer.ID? {
+        if selection == nil, let first = frames.first { selectedArtboardID = first.id }
+        return addShape(kind, canvasMiddle: .zero, undoManager: undoManager)
     }
 }

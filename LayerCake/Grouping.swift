@@ -101,7 +101,10 @@ indirect enum LayerNode: Identifiable, Hashable {
                 flipX: layer.flipX,
                 flipY: layer.flipY,
                 opacity: layer.opacity,
-                cornerRadius: layer.cornerRadius
+                cornerRadii: layer.cornerRadii,
+                separateCorners: layer.separateCorners,
+                smoothCorners: layer.smoothCorners,
+                cornerSmoothing: layer.cornerSmoothing
             ))
         case .group(let group, let children):
             .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),
