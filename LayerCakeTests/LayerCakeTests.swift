@@ -1382,6 +1382,69 @@ struct RevealInLayersTests {
     }
 }
 
+@MainActor
+struct ResizeToFitTests {
+    @Test func shrinksToItsContentsWhichStayPutOnTheCanvas() throws {
+        // Card at (80, 80) 400×260 and Circle at (420, 260) 200×200, in an 800×600 frame at (60, 80).
+        let document = DesignDocument(artboards: [Artboard.sample])
+        let id = document.artboards[0].id
+        let before = document.artboards[0].layers.map { $0.frame.offsetBy(dx: 60, dy: 80) }
+        let undo = UndoManager()
+
+        document.resizeToFit(id, undoManager: undo)
+        let artboard = document.artboards[0]
+        #expect(artboard.origin == CGPoint(x: 140, y: 160))
+        #expect(artboard.size == CGSize(width: 540, height: 380))
+        #expect(artboard.layers[0].frame.origin == .zero)
+        #expect(artboard.layers.map { $0.frame.offsetBy(dx: artboard.origin.x, dy: artboard.origin.y) } == before)
+
+        undo.undo()
+        #expect(document.artboards[0] == Artboard.sample)
+    }
+
+    @Test func growsToTakeInShapesHangingOutside() throws {
+        var sample = Artboard.sample
+        sample.layers[0].frame.origin = CGPoint(x: -50, y: 100)
+        let document = DesignDocument(artboards: [sample])
+        document.resizeToFit(sample.id, undoManager: nil)
+        let artboard = document.artboards[0]
+        #expect(artboard.origin == CGPoint(x: 10, y: 180))
+        #expect(artboard.size == CGSize(width: 670, height: 360))
+    }
+
+    @Test func turnedShapesFitByTheirTurnedBoxAndHiddenOnesAreLeftOut() throws {
+        var sample = Artboard.sample
+        sample.layers[0].isHidden = true
+        sample.layers[1].rotation = 45
+        let document = DesignDocument(artboards: [sample])
+        document.resizeToFit(sample.id, undoManager: nil)
+        let artboard = document.artboards[0]
+        let side = 200 * 2.squareRoot()
+        #expect(abs(artboard.size.width - side) < 0.001)
+        #expect(abs(artboard.size.height - side) < 0.001)
+    }
+
+    @Test func anEmptyFrameStaysAsItIs() {
+        var sample = Artboard.sample
+        sample.layers = []
+        let document = DesignDocument(artboards: [sample])
+        let undo = UndoManager()
+        document.resizeToFit(sample.id, undoManager: undo)
+        #expect(document.artboards[0] == sample)
+        #expect(!undo.canUndo)
+    }
+}
+
+struct ImageZoomStyleTests {
+    @Test func sharpPixelsOnlyWhenMagnified() {
+        #expect(ImageZoomStyle.sharp.interpolation(screenPixelsPerImagePixel: 4) == .none)
+        // At exactly one pixel per pixel, or shrunk, it's smoothed so it doesn't look jagged.
+        #expect(ImageZoomStyle.sharp.interpolation(screenPixelsPerImagePixel: 1) == .high)
+        #expect(ImageZoomStyle.sharp.interpolation(screenPixelsPerImagePixel: 0.5) == .high)
+        #expect(ImageZoomStyle.smooth.interpolation(screenPixelsPerImagePixel: 4) == .high)
+    }
+}
+
 /// A settings store of its own, so tests don't touch the app's.
 private func scratchSettings() -> UserDefaults {
     let name = "LayerCakeTests.\(UUID().uuidString)"
@@ -1662,6 +1725,37 @@ struct ZoomToolTests {
         #expect(viewport.zoom == 4)
         // The rectangle's middle (200, 150) lands in the view's middle (400, 300).
         #expect(viewport.pan == CGSize(width: 400 - 800, height: 300 - 600))
+    }
+
+    @Test func aFrameFitsBesideTheLayersPanelWithRoomAround() {
+        let canvas = CGSize(width: 1000, height: 600)
+        let panel = CGRect(x: 8, y: 8, width: 240, height: 584)
+        let visible = CanvasView.visibleArea(canvas: canvas, layersPanel: panel)
+        #expect(visible == CGRect(x: 248, y: 0, width: 752, height: 600))
+        // A collapsed panel leaves the whole canvas.
+        let collapsed = CGRect(x: 8, y: 8, width: 240, height: 36)
+        #expect(CanvasView.visibleArea(canvas: canvas, layersPanel: collapsed) == CGRect(origin: .zero, size: canvas))
+
+        // An 800×600 frame at (60, 80), with 40 points kept clear each side: 672 of 800
+        // wide (0.84) is tighter than 520 of 600 high (0.87), so width sets the zoom.
+        let frame = CGRect(x: 60, y: 80, width: 800, height: 600)
+        let viewport = CanvasViewport().fitting(frame, in: visible, margin: 40)
+        #expect(abs(viewport.zoom - 0.84) < 0.0001)
+        // Its middle lands in the middle of the visible part.
+        let middle = CGPoint(x: frame.midX * viewport.zoom + viewport.pan.width,
+                             y: frame.midY * viewport.zoom + viewport.pan.height)
+        #expect(abs(middle.x - visible.midX) < 0.001 && abs(middle.y - visible.midY) < 0.001)
+    }
+
+    @MainActor @Test func pickingAFrameSelectsItAndAsksToZoom() throws {
+        let document = DesignDocument(artboards: [Artboard.sample])
+        let id = document.artboards[0].id
+        document.zoom(toArtboard: id)
+        let first = try #require(document.frameZoom)
+        #expect(document.selectedArtboardID == id && first.artboard == id)
+        // Picking it again zooms again.
+        document.zoom(toArtboard: id)
+        #expect(document.frameZoom != first)
     }
 
     @Test func toolPickerCentresOnTheWindow() {

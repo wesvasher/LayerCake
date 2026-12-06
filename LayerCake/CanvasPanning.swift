@@ -18,16 +18,22 @@ struct CanvasViewport: Equatable, Codable, Sendable {
     /// Points to pan per line for wheels that scroll in lines rather than pixels.
     static let pointsPerLine: CGFloat = 16
 
-    /// The viewport after dragging by `translation` from a drag that began at `start`.
-    /// The content follows the pointer.
     /// The viewport that shows `rect` (in canvas points) as large as fits in a view of
     /// `size`, centred, within the zoom limits.
     func fitting(_ rect: CGRect, in size: CGSize) -> CanvasViewport {
-        guard rect.width > 0, rect.height > 0, size.width > 0, size.height > 0 else { return self }
-        let fit = min(size.width / rect.width, size.height / rect.height)
+        fitting(rect, in: CGRect(origin: .zero, size: size))
+    }
+
+    /// The viewport that shows `rect` (in canvas points) as large as fits in the part
+    /// `visible` of the view, less `margin` on every side, centred there, within the
+    /// zoom limits.
+    func fitting(_ rect: CGRect, in visible: CGRect, margin: CGFloat = 0) -> CanvasViewport {
+        let area = visible.insetBy(dx: margin, dy: margin)
+        guard rect.width > 0, rect.height > 0, area.width > 0, area.height > 0 else { return self }
+        let fit = min(area.width / rect.width, area.height / rect.height)
         let zoom = min(max(fit, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
         return CanvasViewport(
-            pan: CGSize(width: size.width / 2 - rect.midX * zoom, height: size.height / 2 - rect.midY * zoom),
+            pan: CGSize(width: area.midX - rect.midX * zoom, height: area.midY - rect.midY * zoom),
             zoom: zoom
         )
     }
@@ -37,6 +43,8 @@ struct CanvasViewport: Equatable, Codable, Sendable {
         CGPoint(x: (point.x - pan.width) / zoom, y: (point.y - pan.height) / zoom)
     }
 
+    /// The viewport after dragging by `translation` from a drag that began at `start`.
+    /// The content follows the pointer.
     func dragged(from start: CGSize, by translation: CGSize) -> CanvasViewport {
         var result = self
         result.pan = CGSize(width: start.width + translation.width, height: start.height + translation.height)

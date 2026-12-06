@@ -141,6 +141,15 @@ struct Artboard: Identifiable, Hashable {
     /// The artboard's rectangle on the canvas.
     var canvasFrame: CGRect { CGRect(origin: origin, size: size) }
 
+    /// The box around everything showing in it, turned shapes included, in its own
+    /// points; nil when nothing is showing. At least a point wide and high.
+    var contentBounds: CGRect? {
+        let boxes = layers.filter { !isHidden($0.id) }.map(\.visualBounds)
+        guard let first = boxes.first else { return nil }
+        let box = boxes.dropFirst().reduce(first) { $0.union($1) }
+        return CGRect(x: box.minX, y: box.minY, width: max(box.width, 1), height: max(box.height, 1))
+    }
+
     /// This artboard moved and resized to `rect` on the canvas, with its layers
     /// staying where they are on the canvas. Layer positions are relative to the
     /// artboard's top-left corner, so moving that corner shifts them the other way.
@@ -246,6 +255,16 @@ final class DesignDocument {
         guard locate(item: item) != nil else { return }
         selectedItemIDs = [item]
         layerReveal = LayerReveal(item: item)
+    }
+
+    /// The last request to zoom the canvas to a frame.
+    private(set) var frameZoom: FrameZoom?
+
+    /// Selects a frame and asks the canvas to zoom to fit it.
+    func zoom(toArtboard id: Artboard.ID) {
+        guard locate(artboard: id) != nil else { return }
+        selectedArtboardID = id
+        frameZoom = FrameZoom(artboard: id)
     }
 
     /// The selected artboard's ID, or nil when nothing or a layer is selected.
@@ -925,6 +944,24 @@ final class DesignDocument {
         registerUndo(restoring: old, actionName: actionName, undoManager: undoManager)
     }
 
+    /// Resizes a frame to just fit its visible contents, like Figma's Resize to Fit. The
+    /// frame's edges move; its contents stay where they are on the canvas. Does nothing
+    /// for a frame with nothing showing in it.
+    func resizeToFit(_ id: Artboard.ID, undoManager: UndoManager?) {
+        guard let (p, a) = locate(artboard: id),
+              let fit = pages[p].artboards[a].contentBounds,
+              fit != CGRect(origin: .zero, size: pages[p].artboards[a].size)
+        else { return }
+        changeStructure(actionName: "Resize to Fit", undoManager: undoManager) {
+            pages[p].artboards[a].origin.x += fit.minX
+            pages[p].artboards[a].origin.y += fit.minY
+            pages[p].artboards[a].size = fit.size
+            for i in pages[p].artboards[a].layers.indices {
+                pages[p].artboards[a].layers[i].frame = pages[p].artboards[a].layers[i].frame.offsetBy(dx: -fit.minX, dy: -fit.minY)
+            }
+        }
+    }
+
     /// Changes an artboard's own settings without recording undo, for live feedback
     /// during a drag. Follow with `commitLiveEdit(from:actionName:undoManager:)`.
     func updateArtboardLive(_ id: Artboard.ID, _ change: (inout Artboard) -> Void) {
@@ -1096,5 +1133,12 @@ extension Artboard {
 /// again for the same item shows it again.
 struct LayerReveal: Equatable {
     let item: UUID
+    let id = UUID()
+}
+
+/// A request to zoom the canvas to fit a frame. Each request is new, so picking the
+/// same frame again zooms to it again.
+struct FrameZoom: Equatable {
+    let artboard: Artboard.ID
     let id = UUID()
 }

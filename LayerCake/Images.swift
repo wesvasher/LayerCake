@@ -90,17 +90,62 @@ final class ImageCache {
     }
 }
 
+/// How bitmap images look when zoomed in past their own pixels, set in Settings.
+enum ImageZoomStyle: String, CaseIterable, Identifiable {
+    /// Each pixel a crisp square, like a pixel editor. The default.
+    case sharp
+    /// Blended between pixels.
+    case smooth
+
+    var id: String { rawValue }
+    static let storageKey = "imageZoomStyle"
+
+    var title: String {
+        switch self {
+        case .sharp: "Sharp Pixels"
+        case .smooth: "Smooth"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .sharp: "square.grid.3x3.fill"
+        case .smooth: "circle.fill"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .sharp: "Show each pixel as a crisp square when zoomed in"
+        case .smooth: "Blend between pixels when zoomed in"
+        }
+    }
+
+    /// How to draw an image whose pixels each cover `screenPixelsPerImagePixel` screen
+    /// pixels across. Shrunk images are always smoothed, so they don't look jagged.
+    func interpolation(screenPixelsPerImagePixel ratio: CGFloat) -> Image.Interpolation {
+        self == .sharp && ratio > 1 ? .none : .high
+    }
+}
+
 /// An image layer's picture, stretched to fill the layer's frame. Drawn from the full-
-/// resolution bitmap, so it stays sharp when zoomed in as far as its pixels allow.
+/// resolution bitmap, so it stays sharp when zoomed in as far as its pixels allow, and
+/// past that shows crisp pixels or blends them, as set in Settings.
 struct ImageLayerView: View {
     let layer: Layer
     let asset: ImageAsset?
+    /// The canvas zoom, to tell whether the image is drawn larger than its pixels.
+    var zoom: CGFloat = 1
+    @AppStorage(ImageZoomStyle.storageKey) private var zoomStyle = ImageZoomStyle.sharp
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         if let id = layer.imageID, let asset, let image = ImageCache.shared.image(id, asset: asset) {
+            let ratio = asset.pixelSize.width > 0
+                ? layer.frame.width * zoom * displayScale / asset.pixelSize.width : 1
             Image(decorative: image, scale: 1)
                 .resizable()
-                .interpolation(.high)
+                .interpolation(zoomStyle.interpolation(screenPixelsPerImagePixel: ratio))
         } else {
             // The picture is missing or couldn't be read.
             Rectangle()

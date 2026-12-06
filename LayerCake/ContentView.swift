@@ -95,6 +95,10 @@ struct DocumentWindow: View {
         // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
+        // Object → Resize to Fit (⌥⇧⌘R), for the selected frame.
+        .focusedSceneValue(\.resizeToFit, document.selectedArtboardID.map { id in
+            ResizeToFitAction(artboardID: id) { document.resizeToFit(id, undoManager: undoManager) }
+        })
         .background { KeyDownReader(handler: handleKey) }
         .onChange(of: sidebarVisibility) { _, visibility in
             document.updateViewState(makeDefault: true) { $0.showSidebar = visibility != .detailOnly }
@@ -183,6 +187,23 @@ struct CanvasView: View {
 
     private static let space = "canvas"
 
+    /// Room left around a frame zoomed to, enough for its name above it.
+    static let frameZoomMargin: CGFloat = 40
+
+    /// The canvas not covered by the open Layers panel, in the canvas view's points.
+    private var visibleCanvas: CGRect {
+        Self.visibleArea(canvas: canvasSize, layersPanel: layersPanelFrame)
+    }
+
+    /// The part of a canvas of size `canvas` to the right of the Layers panel. A panel
+    /// collapsed to its title bar covers too little to matter.
+    static func visibleArea(canvas: CGSize, layersPanel: CGRect) -> CGRect {
+        let full = CGRect(origin: .zero, size: canvas)
+        guard !layersPanel.isNull, layersPanel.height > canvas.height / 2 else { return full }
+        let left = min(layersPanel.maxX, canvas.width / 2)
+        return CGRect(x: left, y: 0, width: canvas.width - left, height: canvas.height)
+    }
+
     init(document: DesignDocument, tool: Binding<CanvasTool>) {
         _document = Bindable(document)
         _tool = tool
@@ -255,6 +276,13 @@ struct CanvasView: View {
                     }
             }
             .coordinateSpace(.named(Self.space))
+            // Picking a frame in the Layers panel's menu zooms to fit it, clear of the panel.
+            .onChange(of: document.frameZoom) { _, request in
+                guard let request, let artboard = document.artboard(withID: request.artboard) else { return }
+                withAnimation(.snappy(duration: 0.35)) {
+                    viewport = viewport.fitting(artboard.canvasFrame, in: visibleCanvas, margin: Self.frameZoomMargin)
+                }
+            }
             // Saved with this file only; new files open at 100%.
             .onChange(of: viewport) { _, viewport in
                 document.updateViewState(makeDefault: false) { $0.viewport = viewport }
@@ -861,7 +889,7 @@ struct ArtboardView: View {
             case .ellipse: Ellipse().fill(layer.fill)
             case .arrow: ArrowShape().fill(layer.fill)
             case .image:
-                ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] })
+                ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] }, zoom: zoom)
                     .clipShape(RoundedRectangle(cornerRadius: layer.drawnCornerRadius))
             }
         }
@@ -1028,9 +1056,22 @@ struct InspectorView: View {
             TextField("Name", text: binding(artboard, \.name, action: "Rename Frame", coalesce: true))
             ColorPicker("Background", selection: binding(artboard, \.background, action: "Change Background", coalesce: true))
         }
-        Section("Size") {
+        Section {
             numberField("W", artboard, \.size.width, action: "Resize Frame", minimum: 1)
             numberField("H", artboard, \.size.height, action: "Resize Frame", minimum: 1)
+        } header: {
+            HStack {
+                Text("Size")
+                Spacer()
+                Button {
+                    document.resizeToFit(artboard.id, undoManager: undoManager)
+                } label: {
+                    Image(systemName: ResizeToFitAction.systemImage)
+                }
+                .buttonStyle(.plain)
+                .disabled(artboard.contentBounds == nil)
+                .help("Resize to fit (⌥⇧⌘R)")
+            }
         }
     }
 

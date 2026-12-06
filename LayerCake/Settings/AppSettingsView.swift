@@ -61,6 +61,7 @@ enum AppInfo {
 /// LayerCake → Settings…: a sidebar with General (shown first) and Appearance.
 struct AppSettingsView: View {
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.auto
+    @AppStorage(ImageZoomStyle.storageKey) private var imageZoomStyle = ImageZoomStyle.sharp
 
     /// The sections in the Settings sidebar.
     enum Pane: String, CaseIterable, Identifiable {
@@ -138,6 +139,14 @@ struct AppSettingsView: View {
                     .init(value: $0, title: $0.title, systemImage: $0.systemImage, help: $0.help)
                 })
                 Text("Auto follows your Mac's setting. This changes LayerCake's windows; each frame's background is set in its own settings.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Zoomed-In Images") {
+                ChoiceCards(selection: $imageZoomStyle, options: ImageZoomStyle.allCases.map {
+                    .init(value: $0, title: $0.title, systemImage: $0.systemImage, help: $0.help)
+                })
+                Text("How bitmap images look when zoomed in past their own pixels. Images shown smaller than their pixels are always smoothed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -128,7 +128,8 @@ struct LayersPanel: View {
         Menu {
             Picker("Frame", selection: Binding(
                 get: { document.focusedArtboardID },
-                set: { if let id = $0 { document.selectedArtboardID = id } }
+                // Picking a frame also zooms the canvas to it.
+                set: { if let id = $0 { document.zoom(toArtboard: id) } }
             )) {
                 ForEach(document.artboards) { artboard in
                     Label(artboard.name, systemImage: Self.frameSymbol)

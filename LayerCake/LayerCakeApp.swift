@@ -24,6 +24,7 @@ struct LayerCakeApp: App {
         .commands {
             CommandGroup(after: .pasteboard) {
                 SelectionCommands()
+                ResizeToFitCommand()
             }
             CommandGroup(after: .sidebar) {
                 ToggleSidebarsCommand()
@@ -40,6 +41,8 @@ struct LayerCakeApp: App {
 extension FocusedValues {
     /// Duplicate, Group and Ungroup for the focused window's selection; nil when nothing is selected.
     @Entry var selectionActions: SelectionActions?
+    /// Resizes the focused window's selected frame to fit its contents; nil when no frame is selected.
+    @Entry var resizeToFit: ResizeToFitAction?
     /// Hides or shows both sidebars in the focused window.
     @Entry var toggleSidebars: ToggleSidebarsAction?
 }
@@ -74,6 +77,29 @@ struct SelectionCommands: View {
         Button("Ungroup") { actions?.ungroup() }
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(actions?.canUngroup != true)
+    }
+}
+
+/// What Edit → Resize to Fit does. Compared by the frame it acts on.
+struct ResizeToFitAction: Equatable {
+    let artboardID: Artboard.ID
+    let perform: () -> Void
+
+    /// Arrows pointing in, like Figma's button.
+    static let systemImage = "arrow.down.right.and.arrow.up.left"
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.artboardID == rhs.artboardID }
+}
+
+/// Edit → Resize to Fit (⌥⇧⌘R): shrinks or grows the selected frame to just fit its contents.
+struct ResizeToFitCommand: View {
+    @FocusedValue(\.resizeToFit) private var action
+
+    var body: some View {
+        Divider()
+        Button("Resize to Fit") { action?.perform() }
+            .keyboardShortcut("r", modifiers: [.command, .shift, .option])
+            .disabled(action == nil)
     }
 }
 
