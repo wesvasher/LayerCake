@@ -2510,3 +2510,30 @@ struct NavigatorResizeTests {
         #expect(huge.visibleRect(in: size).origin == .zero)
     }
 }
+
+struct HSBColorTests {
+    @Test func hexRoundTrips() throws {
+        let color = try #require(HSBColor.fromHex("#94A68E"))
+        #expect(color.hex == "94A68E")
+        #expect(HSBColor.fromHex("fff")?.hex == "FFFFFF")
+        #expect(HSBColor.fromHex("12345") == nil)
+        #expect(HSBColor.fromHex("GGGGGG") == nil)
+    }
+
+    @Test func convertsPrimariesBothWays() {
+        let red = HSBColor(red: 1, green: 0, blue: 0)
+        #expect(red.hue == 0 && red.saturation == 1 && red.brightness == 1)
+        let green = HSBColor(hue: 1.0 / 3, saturation: 1, brightness: 1)
+        #expect(green.hex == "00FF00")
+        let blue = HSBColor(red: 0, green: 0, blue: 1)
+        #expect(abs(blue.hue - 2.0 / 3) < 0.000001)
+    }
+
+    @Test func grayKeepsTheHueItWasGiven() {
+        let gray = HSBColor(red: 0.5, green: 0.5, blue: 0.5, hue: 0.3)
+        #expect(gray.hue == 0.3)
+        #expect(gray.saturation == 0)
+        #expect(HSBColor.fromHex("808080", alpha: 0.4, hue: 0.7)?.hue == 0.7)
+        #expect(HSBColor.fromHex("808080", alpha: 0.4, hue: 0.7)?.alpha == 0.4)
+    }
+}

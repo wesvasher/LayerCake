@@ -727,14 +727,27 @@ struct NameHeader: View {
 /// Figma's fill row.
 struct ColorBox: View {
     @Binding var color: Color
+    @State private var isPicking = false
 
     var body: some View {
         HStack(spacing: 8) {
-            ColorPicker("Color", selection: $color, supportsOpacity: true)
-                .labelsHidden()
-                .controlSize(.mini)
+            // A swatch, see-through colors over a checkerboard, that opens the palette.
+            Button { isPicking.toggle() } label: {
+                ZStack {
+                    Checkerboard(square: 4)
+                    Rectangle().fill(color)
+                }
                 .frame(width: 16, height: 16)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
+                .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Pick a color")
+            .accessibilityLabel("Color")
+            .popover(isPresented: $isPicking, arrowEdge: .leading) {
+                ColorPalette(color: $color)
+            }
             Text(Self.hex(color))
                 .monospacedDigit()
             Spacer(minLength: 0)
