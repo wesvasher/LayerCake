@@ -1,6 +1,10 @@
 # LayerCake
 
-A native macOS app for designing vector artboards, in the spirit of Figma and Sketch.
+A free, native Mac app for resolution-independent design, in the spirit of Figma and Sketch, for one person working on their own.
+
+Lay out artboards on endless canvases, draw shapes with precise sizes and rounded or smoothed corners, drop in screenshots and images, and arrange everything in layers. Use it to fine-tune vector graphics, collect screenshots for reference, or pin up a mood board. Everything stays sharp at any zoom, and your work saves itself as you go.
+
+LayerCake leaves out what teams use Figma and Sketch for: real-time collaboration, comments, prototyping, shared libraries and developer handoff. What's left is a fast, focused canvas that runs entirely on your Mac, with no account and no subscription.
 
 ## Download
 
