@@ -77,15 +77,11 @@ struct DocumentWindow: View {
                             .padding(.trailing, max(-shift * 2, 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
-                    // Saved, Saving…, Edited or Not Saved, left of the zoom controls.
+                    // Saved, Saving…, Edited or Not Saved, left of the add menu.
                     ToolbarItem(placement: .primaryAction) {
                         SaveStatusView(status: saveStatus)
                     }
                     .sharedBackgroundVisibility(.hidden)
-                    // Zoom out, the zoom, zoom in and 100%, beside the add menu.
-                    ToolbarItem(placement: .primaryAction) {
-                        ZoomControls(camera: camera)
-                    }
                     // Pinned to the right of the window's top bar.
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
@@ -389,8 +385,7 @@ struct CanvasView: View {
                     LayersPanel(document: document, isCollapsed: $layersCollapsed)
                     if !layersCollapsed {
                         CanvasNavigator(page: document.currentPage, images: document.images,
-                                        viewport: Binding(get: { camera.viewport }, set: { camera.viewport = $0 }),
-                                        canvasSize: canvasSize)
+                                        camera: camera, canvasSize: canvasSize)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
@@ -1480,34 +1475,6 @@ struct ToolPicker: View {
     }
 
     static let maxShift: CGFloat = 300
-}
-
-/// The toolbar's zoom controls: zoom out, the zoom as a percentage, zoom in, and 1:1
-/// for 100%. Each button is off once it has nothing left to do.
-struct ZoomControls: View {
-    let camera: CanvasCamera
-
-    var body: some View {
-        let zoom = camera.viewport.zoom
-        HStack(spacing: 0) {
-            Button("Zoom Out", systemImage: "minus.magnifyingglass") { camera.zoom(by: 1 / CanvasZoomAction.step) }
-                .disabled(zoom <= CanvasViewport.zoomRange.lowerBound)
-                .help("Zoom Out (⌘−)")
-            Text(zoom, format: .percent.precision(.fractionLength(0)))
-                .monospacedDigit()
-                .frame(minWidth: 44)
-                .help("Zoom")
-            Button("Zoom In", systemImage: "plus.magnifyingglass") { camera.zoom(by: CanvasZoomAction.step) }
-                .disabled(zoom >= CanvasViewport.zoomRange.upperBound)
-                .help("Zoom In (⌘+)")
-            Button { camera.zoomToActualSize() } label: {
-                Text("1:1").monospacedDigit()
-            }
-            .disabled(abs(zoom - 1) < 0.0001)
-            .help("Actual Size, 100% (⌘0)")
-        }
-        .labelStyle(.iconOnly)
-    }
 }
 
 /// The hand tool, over the whole canvas: dragging anywhere pans the view, with an open

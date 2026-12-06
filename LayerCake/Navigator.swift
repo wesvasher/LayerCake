@@ -78,7 +78,8 @@ struct CanvasNavigator: View {
     let page: Page
     /// The document's pictures, for image layers in the preview.
     let images: [UUID: ImageAsset]
-    @Binding var viewport: CanvasViewport
+    /// Where the canvas is looking, shared with the canvas.
+    let camera: CanvasCamera
     /// The canvas view's size, for the part of the canvas it shows.
     let canvasSize: CGSize
 
@@ -92,9 +93,25 @@ struct CanvasNavigator: View {
 
     private static let space = "navigator"
 
+    private var viewport: CanvasViewport {
+        get { camera.viewport }
+        nonmutating set { camera.viewport = newValue }
+    }
+
     static let height: CGFloat = 150
 
     var body: some View {
+        VStack(spacing: 0) {
+            map
+            Divider()
+            NavigatorZoomBar(camera: camera)
+                .padding(.horizontal, InspectorMetrics.trailingMargin)
+                .padding(.vertical, 6)
+        }
+        .floatingPanel(width: FloatingPanel.width, isCollapsed: true)
+    }
+
+    private var map: some View {
         GeometryReader { geometry in
             let visible = viewport.visibleRect(in: canvasSize)
             let map = dragMap ?? NavigatorMap(world: NavigatorMap.world(content: page.contentBounds, visible: visible),
@@ -141,7 +158,6 @@ struct CanvasNavigator: View {
             )
         }
         .frame(height: Self.height)
-        .floatingPanel(width: FloatingPanel.width, isCollapsed: true)
         .help("Drag the rectangle to move around the canvas")
         .accessibilityElement()
         .accessibilityLabel("Canvas navigator")
@@ -254,5 +270,72 @@ struct ArtboardPreview: View {
         }
         .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
         .clipShape(Rectangle().inset(by: artboard.isCanvas ? -100_000 : 0))
+    }
+}
+
+/// The navigator's zoom controls, small and in the Design panel's style: zoom out, the
+/// zoom as a percentage and zoom in in one box, and 1:1 for 100% in another. Each button
+/// is off once it has nothing left to do.
+struct NavigatorZoomBar: View {
+    let camera: CanvasCamera
+
+    static let height: CGFloat = 22
+
+    var body: some View {
+        let zoom = camera.viewport.zoom
+        HStack(spacing: 6) {
+            HStack(spacing: 0) {
+                ZoomBarButton(title: "Zoom Out", help: "Zoom Out (⌘−)", isEnabled: zoom > CanvasViewport.zoomRange.lowerBound) {
+                    camera.zoom(by: 1 / CanvasZoomAction.step)
+                } label: {
+                    Image(systemName: "minus")
+                }
+                Text(zoom, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity)
+                    .help("Zoom")
+                ZoomBarButton(title: "Zoom In", help: "Zoom In (⌘+)", isEnabled: zoom < CanvasViewport.zoomRange.upperBound) {
+                    camera.zoom(by: CanvasZoomAction.step)
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+            ZoomBarButton(title: "Actual Size", help: "Actual Size, 100% (⌘0)", isEnabled: abs(zoom - 1) >= 0.0001, width: 36) {
+                camera.zoomToActualSize()
+            } label: {
+                Text("1:1").monospacedDigit()
+            }
+            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+        }
+        .font(.system(size: InspectorMetrics.fontSize))
+        .frame(height: Self.height)
+    }
+}
+
+/// A small button in the zoom bar, lit while the pointer is over it.
+private struct ZoomBarButton<Label: View>: View {
+    let title: String
+    let help: String
+    var isEnabled = true
+    var width: CGFloat = 26
+    let action: () -> Void
+    @ViewBuilder var label: Label
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            label
+                .frame(width: width, height: NavigatorZoomBar.height)
+                .contentShape(Rectangle())
+                .background(isHovered && isEnabled ? Color.primary.opacity(0.08) : .clear,
+                            in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .foregroundStyle(isEnabled ? .primary : .tertiary)
+        .help(help)
+        .accessibilityLabel(title)
+        .onHover { isHovered = $0 }
     }
 }
