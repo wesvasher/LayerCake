@@ -292,14 +292,12 @@ struct CanvasView: View {
                     return true
                 }
             }
-            // Picking a frame in the Layers panel's menu zooms to fit it, clear of the panel.
-            .onChange(of: document.frameZoom) { _, request in
-                guard let request, let artboard = document.artboard(withID: request.artboard) else { return }
-                // For the canvas, everything loose on it.
-                let rect = artboard.isCanvas ? artboard.contentBounds : artboard.canvasFrame
-                guard let rect else { return }
+            // Picking a frame in the Layers panel's menu, or Zoom to Layer on a row, zooms
+            // to fit it, clear of the panel.
+            .onChange(of: document.canvasZoom) { _, request in
+                guard let request else { return }
                 withAnimation(.snappy(duration: 0.35)) {
-                    viewport = viewport.fitting(rect, in: visibleCanvas, margin: Self.frameZoomMargin)
+                    viewport = viewport.fitting(request.rect, in: visibleCanvas, margin: Self.frameZoomMargin)
                 }
             }
             // Saved with this file only; new files open at 100%.

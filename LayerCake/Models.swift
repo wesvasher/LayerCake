@@ -269,14 +269,26 @@ final class DesignDocument {
         layerReveal = LayerReveal(item: item)
     }
 
-    /// The last request to zoom the canvas to a frame.
-    private(set) var frameZoom: FrameZoom?
+    /// The last request to zoom the canvas to fit something.
+    private(set) var canvasZoom: CanvasZoom?
 
-    /// Selects a frame and asks the canvas to zoom to fit it.
+    /// Selects a frame and asks the canvas to zoom to fit it; for the canvas board,
+    /// everything loose on it.
     func zoom(toArtboard id: Artboard.ID) {
-        guard locate(artboard: id) != nil else { return }
+        guard let artboard = artboard(withID: id) else { return }
         selectedArtboardID = id
-        frameZoom = FrameZoom(artboard: id)
+        let rect = artboard.isCanvas
+            ? artboard.contentBounds?.offsetBy(dx: artboard.origin.x, dy: artboard.origin.y)
+            : artboard.canvasFrame
+        if let rect { canvasZoom = CanvasZoom(rect: rect) }
+    }
+
+    /// Asks the canvas to zoom to fit a shape or group, as it looks, turned or not.
+    func zoom(toItem item: UUID) {
+        guard let (p, a) = locate(item: item) else { return }
+        let board = pages[p].artboards[a]
+        guard let bounds = board.bounds(of: item) else { return }
+        canvasZoom = CanvasZoom(rect: bounds.offsetBy(dx: board.origin.x, dy: board.origin.y))
     }
 
     /// The selected artboard's ID, or nil when nothing or a layer is selected.
@@ -1172,9 +1184,9 @@ struct LayerReveal: Equatable {
     let id = UUID()
 }
 
-/// A request to zoom the canvas to fit a frame. Each request is new, so picking the
-/// same frame again zooms to it again.
-struct FrameZoom: Equatable {
-    let artboard: Artboard.ID
+/// A request to zoom the canvas to fit `rect`, in canvas points. Each request is new,
+/// so asking for the same thing again zooms to it again.
+struct CanvasZoom: Equatable {
+    let rect: CGRect
     let id = UUID()
 }

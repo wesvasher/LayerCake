@@ -201,6 +201,7 @@ struct LayersPanel: View {
                     // Rows are dragged with a plain gesture rather than system drag and drop,
                     // which would take the mouse from the arrow, padlock and eye buttons.
                     .gesture(rowDrag(for: row, in: rows))
+                    .contextMenu { rowMenu(for: row) }
                 }
             }
             // Measured from the first row, scrolled or not, so drops land on the right row.
@@ -286,6 +287,19 @@ struct LayersPanel: View {
                 document.setLocked(row.id, !locked, undoManager: undoManager)
             }
         )
+    }
+
+    /// What right-clicking a row offers.
+    @ViewBuilder
+    private func rowMenu(for row: LayerRowItem) -> some View {
+        Button("Zoom to Layer", systemImage: "scope") {
+            // Selects it too, unless it's already part of the selection.
+            if !document.selectedItemIDs.contains(row.id) {
+                document.selectedItemIDs = [row.id]
+                selectionAnchor = row.id
+            }
+            document.zoom(toItem: row.id)
+        }
     }
 
     /// A click selects the row. ⌘-click adds or removes it; ⇧-click selects

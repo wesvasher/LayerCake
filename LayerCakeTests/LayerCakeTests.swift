@@ -1825,11 +1825,24 @@ struct ZoomToolTests {
         let document = DesignDocument(artboards: [Artboard.sample])
         let id = document.artboards[0].id
         document.zoom(toArtboard: id)
-        let first = try #require(document.frameZoom)
-        #expect(document.selectedArtboardID == id && first.artboard == id)
+        let first = try #require(document.canvasZoom)
+        #expect(document.selectedArtboardID == id && first.rect == document.artboards[0].canvasFrame)
         // Picking it again zooms again.
         document.zoom(toArtboard: id)
-        #expect(document.frameZoom != first)
+        #expect(document.canvasZoom != first)
+    }
+
+    @MainActor @Test func zoomToLayerFitsItWhereItIsOnTheCanvas() throws {
+        // The card is at (80, 80) 400×260 in a frame at (60, 80).
+        let document = DesignDocument(artboards: [Artboard.sample])
+        let card = document.artboards[0].layers[0].id
+        document.zoom(toItem: card)
+        #expect(document.canvasZoom?.rect == CGRect(x: 140, y: 160, width: 400, height: 260))
+        // A group fits everything in it.
+        let circle = document.artboards[0].layers[1].id
+        let group = try #require(document.group([card, circle], undoManager: nil))
+        document.zoom(toItem: group)
+        #expect(document.canvasZoom?.rect == CGRect(x: 140, y: 160, width: 540, height: 380))
     }
 
     @Test func commandPlusAndMinusZoomInAndOut() {
