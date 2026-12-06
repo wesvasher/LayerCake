@@ -383,12 +383,21 @@ struct CanvasView: View {
             .contentShape(Rectangle())
             // Layers float over the canvas's left edge and Design over its right, always,
             // whether or not the sidebar shows.
+            // The navigator is fixed under Layers and goes away with it.
             .overlay(alignment: .topLeading) {
-                LayersPanel(document: document, isCollapsed: $layersCollapsed)
-                    .padding(FloatingPanel.inset)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
-                        layersPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
+                VStack(spacing: FloatingPanel.inset) {
+                    LayersPanel(document: document, isCollapsed: $layersCollapsed)
+                    if !layersCollapsed {
+                        CanvasNavigator(page: document.currentPage,
+                                        viewport: Binding(get: { camera.viewport }, set: { camera.viewport = $0 }),
+                                        canvasSize: canvasSize)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
+                }
+                .padding(FloatingPanel.inset)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+                    layersPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 DesignPanel(document: document, isCollapsed: $designCollapsed)

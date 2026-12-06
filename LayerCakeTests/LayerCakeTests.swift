@@ -2457,3 +2457,30 @@ struct PenToolTests {
         #expect(document.addPenPath(VectorSubpath(nodes: [node(0, 0)]), undoManager: nil) == nil)
     }
 }
+
+struct NavigatorTests {
+    @Test func worldCoversContentAndViewWithMargin() {
+        let world = NavigatorMap.world(content: CGRect(x: 0, y: 0, width: 100, height: 50),
+                                       visible: CGRect(x: 50, y: -50, width: 100, height: 50))
+        // Union is (0, -50, 150, 100); 5% of 150 is 7.5 on each side.
+        #expect(world == CGRect(x: -7.5, y: -57.5, width: 165, height: 115))
+    }
+
+    @Test func mapFitsAndCentresAndRoundTrips() {
+        let map = NavigatorMap(world: CGRect(x: 100, y: 100, width: 400, height: 100), size: CGSize(width: 220, height: 150))
+        // 200 points across inside the inset, for 400 canvas points.
+        #expect(map.scale == 0.5)
+        #expect(map.rect(for: map.world) == CGRect(x: 10, y: 50, width: 200, height: 50))
+        let p = CGPoint(x: 333, y: 150)
+        let back = map.canvasPoint(for: map.point(for: p))
+        #expect(abs(back.x - p.x) < 0.0001 && abs(back.y - p.y) < 0.0001)
+    }
+
+    @Test func viewportShowsOrigin() {
+        let viewport = CanvasViewport(pan: CGSize(width: 10, height: 20), zoom: 2)
+        #expect(viewport.visibleRect(in: CGSize(width: 200, height: 100)) == CGRect(x: -5, y: -10, width: 100, height: 50))
+        let moved = viewport.showing(origin: CGPoint(x: 40, y: 30))
+        #expect(moved.zoom == 2)
+        #expect(moved.visibleRect(in: CGSize(width: 200, height: 100)).origin == CGPoint(x: 40, y: 30))
+    }
+}
