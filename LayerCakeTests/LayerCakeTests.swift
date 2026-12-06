@@ -2608,3 +2608,108 @@ struct ZoomToFitPageTests {
         #expect(request.rect.minX == -500 && request.rect.minY == -400)
     }
 }
+
+@MainActor
+struct TextToolTests {
+    private func addTyped(_ string: String, to document: DesignDocument, undo: UndoManager) throws -> Layer.ID {
+        let board = try #require(document.artboards.first { !$0.isCanvas })
+        undo.beginUndoGrouping()
+        let id = try #require(document.addText(at: CGPoint(x: board.origin.x + 10, y: board.origin.y + 20), undoManager: undo))
+        document.setEditingText(string)
+        document.endEditingText()
+        undo.endUndoGrouping()
+        return id
+    }
+
+    @Test func newTextUsesTheSystemFontAndFitsItsWords() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let id = try addTyped("Hello", to: document, undo: undo)
+        let layer = try #require(document.layer(withID: id))
+        let style = try #require(layer.text)
+        #expect(layer.kind == .text)
+        #expect(style.fontFamily == nil)
+        #expect(style.nsFont().familyName == NSFont.systemFont(ofSize: 12).familyName)
+        #expect(layer.frame.origin == CGPoint(x: 10, y: 20))
+        #expect(layer.frame.size == style.measuredSize())
+        #expect(layer.frame.width > 20)
+        #expect(document.editingTextID == nil)
+        #expect(undo.undoActionName == "Add Text")
+        undo.undo()
+        #expect(document.layer(withID: id) == nil)
+    }
+
+    @Test func textLeftEmptyLeavesNoLayerAndNothingToUndo() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let id = try addTyped("  ", to: document, undo: undo)
+        #expect(document.layer(withID: id) == nil)
+        // The test's own undo group is all there is: no step was recorded in it.
+        #expect(undo.undoActionName == "")
+    }
+
+    @Test func editingTextIsOneUndoStep() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let id = try addTyped("One", to: document, undo: undo)
+        undo.beginUndoGrouping()
+        document.beginEditingText(id, undoManager: undo)
+        document.setEditingText("One two")
+        document.setEditingText("One two three")
+        document.selection = nil   // Clicking away finishes typing.
+        undo.endUndoGrouping()
+        #expect(document.layer(withID: id)?.text?.string == "One two three")
+        #expect(undo.undoActionName == "Edit Text")
+        undo.undo()
+        #expect(document.layer(withID: id)?.text?.string == "One")
+    }
+
+    @Test func emptyingExistingTextDeletesItUndoably() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let id = try addTyped("Gone", to: document, undo: undo)
+        undo.beginUndoGrouping()
+        document.beginEditingText(id, undoManager: undo)
+        document.setEditingText("")
+        document.endEditingText()
+        undo.endUndoGrouping()
+        #expect(document.layer(withID: id) == nil)
+        undo.undo()
+        #expect(document.layer(withID: id)?.text?.string == "Gone")
+    }
+
+    @Test func autoHeightWrapsAtItsWidth() {
+        var layer = Layer(name: "T", kind: .text, frame: CGRect(x: 0, y: 0, width: 60, height: 1), fill: .black,
+                          text: TextStyle(string: "A few words that wrap", sizing: .autoHeight))
+        layer.fitText()
+        #expect(layer.frame.width == 60)
+        let oneLine = TextStyle(string: "A").measuredSize().height
+        #expect(layer.frame.height > oneLine * 1.5)
+        // Bigger type makes a taller box.
+        let before = layer.frame.height
+        layer.updateText { $0.fontSize = 40 }
+        #expect(layer.frame.height > before)
+    }
+
+    @Test func lineHeightAndNewLinesGrowTheBox() {
+        let plain = TextStyle(string: "A\nB").measuredSize()
+        let spaced = TextStyle(string: "A\nB", lineHeight: 60).measuredSize()
+        #expect(spaced.height > plain.height)
+        let trailing = TextStyle(string: "A\n").measuredSize()
+        #expect(trailing.height > TextStyle(string: "A").measuredSize().height)
+    }
+
+    @Test func textStyleIsSaved() throws {
+        let layer = Layer(name: "T", kind: .text, frame: CGRect(x: 1, y: 2, width: 3, height: 4), fill: .black,
+                          text: TextStyle(string: "Hi", fontFamily: "Helvetica", fontSize: 31, weight: .bold, italic: true,
+                                          alignment: .center, lineHeight: 40, letterSpacing: 1.5, sizing: .fixed))
+        let data = try JSONEncoder().encode(layer)
+        let decoded = try JSONDecoder().decode(Layer.self, from: data)
+        #expect(decoded.text == layer.text)
+        #expect(decoded.kind == .text)
+    }
+}

@@ -4,11 +4,21 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     /// The design shown in this window, one per file.
     let document: DesignDocument
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
         // Rebuilt when a file loads, so the window takes on that file's layout.
         DocumentWindow(document: document)
             .id(document.loadGeneration)
+            // A document is open, so the launcher has done its job. Once every window is
+            // closed, the Dock icon brings it back.
+            .onAppear {
+                Launcher.openDocuments += 1
+                dismissWindow(id: LauncherView.windowID)
+                Launcher.open = { openWindow(id: LauncherView.windowID) }
+            }
+            .onDisappear { Launcher.openDocuments -= 1 }
     }
 }
 
@@ -148,13 +158,19 @@ struct DocumentWindow: View {
     }
 
     /// V picks the move tool, H the hand and P the pen. F switches to drawing a frame, R a
-    /// rectangle, O an oval and Z to the zoom tool; pressing any of those again goes back to moving. Escape puts any tool down,
+    /// rectangle, O an oval, T text and Z to the zoom tool; pressing any of those again goes back to moving. Escape puts any tool down,
     /// or else steps out of the selection: to the shape's group, then the next group up,
     /// then the frame, then nothing.
     private func handleKey(_ event: NSEvent) -> Bool {
         if document.editingVectorID != nil, handleVectorEditingKey(event) { return true }
         if event.hasNoModifiers, Self.isReturnKey(event), let layer = document.selectedLayer, layer.kind == .vector {
             document.beginEditingVector(layer.id)
+            return true
+        }
+        // Return types into the selected text, as in Figma.
+        if event.hasNoModifiers, Self.isReturnKey(event), let layer = document.selectedLayer, layer.kind == .text,
+           document.artboard(containing: layer.id)?.isLocked(layer.id) == false {
+            document.beginEditingText(layer.id, undoManager: undoManager)
             return true
         }
         // ⇧1 fits everything on the page in the window, as in Figma.
@@ -190,6 +206,7 @@ struct DocumentWindow: View {
         case "z": tool = tool == .zoom ? .move : .zoom
         case "r": tool = tool == .rectangle ? .move : .rectangle
         case "o": tool = tool == .oval ? .move : .oval
+        case "t": tool = tool == .text ? .move : .text
         case "p": tool = .pen
         default: return false
         }
@@ -355,6 +372,18 @@ struct CanvasView: View {
                     }
                 }
             }
+            // With the text tool, a click starts a line of text there and a drag a box of
+            // text that wraps at its width; either way, typing starts right away.
+            .overlay {
+                if tool == .text {
+                    FrameDrawingLayer(viewport: viewport, pointer: .horizontalText, clickSize: .zero) { rect, _ in
+                        document.addText(at: rect.origin, width: rect.width > 1 ? rect.width : nil, undoManager: undoManager)
+                        tool = .move
+                    }
+                }
+            }
+            // The text being typed, over its layer, at the size it's drawn.
+            .overlay(alignment: .topLeading) { textEditor }
             // With the pen tool, clicks and drags drop points for a new vector shape.
             .overlay {
                 if tool == .pen {
@@ -480,6 +509,31 @@ struct CanvasView: View {
                     ignoredRects: [layersPanelFrame, designPanelFrame]
                 )
             }
+    }
+
+    /// Where the text layer being typed into is edited: a text view over the layer, set at
+    /// its size on screen, while the layer itself is hidden.
+    @ViewBuilder
+    private var textEditor: some View {
+        if let id = document.editingTextID, let board = document.artboard(containing: id),
+           let layer = board.layers.first(where: { $0.id == id }), let style = layer.text {
+            let zoom = viewport.zoom
+            let height = max(layer.frame.height, style.measuredSize(width: style.sizing == .autoWidth ? nil : layer.frame.width).height)
+            // Auto width gets a little room past the text, so a new letter never wraps.
+            let width = layer.frame.width + (style.sizing == .autoWidth ? 2 : 0)
+            TextEditingField(
+                style: style,
+                color: NSColor(layer.fill).withAlphaComponent(layer.opacity),
+                zoom: zoom,
+                selectsAll: !style.string.isEmpty,
+                onChange: { document.setEditingText($0) },
+                onFinish: { document.endEditingText() }
+            )
+            .id(id)
+            .frame(width: width * zoom, height: height * zoom)
+            .offset(x: (board.origin.x + layer.frame.minX) * zoom + viewport.pan.width,
+                    y: (board.origin.y + layer.frame.minY) * zoom + viewport.pan.height)
+        }
     }
 
     /// Every artboard at its own position on the canvas. Names are drawn separately, in `frameLabels`.
@@ -731,6 +785,8 @@ struct ArtboardView: View {
             // through them to the frame underneath.
             ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
                 shape(for: layer)
+                    // Text being typed is shown by the editor over it instead.
+                    .opacity(document.editingTextID == layer.id ? 0 : 1)
                     .frame(width: layer.frame.width, height: layer.frame.height)
                     // Thin lines get a few extra points around them to be easier to click.
                     .contentShape(Rectangle().inset(by: layer.frame.height < 8 ? -4 : 0))
@@ -848,6 +904,11 @@ struct ArtboardView: View {
             document.selectedVectorNodes = []
             return
         }
+        // Double-clicking text types into it.
+        if layer.kind == .text, NSApp.currentEvent?.clickCount == 2, !artboard.isLocked(item) {
+            document.beginEditingText(item, undoManager: undoManager)
+            return
+        }
         // Double-clicking a vector edits its points.
         if layer.kind == .vector, NSApp.currentEvent?.clickCount == 2, !artboard.isLocked(item) {
             document.beginEditingVector(item)
@@ -868,6 +929,13 @@ struct ArtboardView: View {
     /// What right-clicking a shape on the canvas offers.
     @ViewBuilder
     private func layerMenu(for layer: Layer) -> some View {
+        if layer.kind == .text {
+            Button("Edit Text", systemImage: "character.cursor.ibeam") {
+                document.beginEditingText(layer.id, undoManager: undoManager)
+            }
+            .disabled(artboard.isLocked(layer.id))
+            Divider()
+        }
         if layer.kind == .vector {
             Button("Edit Points", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
                 document.beginEditingVector(layer.id)
@@ -1152,7 +1220,13 @@ struct ArtboardView: View {
         }
         distances = []
 
-        document.updateLayerLive(start.id) { $0.frame = frame }
+        document.updateLayerLive(start.id) { layer in
+            layer.frame = frame
+            // Dragging a side makes text wrap at the new width; a corner fixes its size.
+            if layer.kind == .text {
+                layer.updateText { $0.sizing = handle.y == 0 && $0.sizing != .fixed ? .autoHeight : .fixed }
+            }
+        }
     }
 
     private func shape(for layer: Layer) -> some View {
@@ -1181,6 +1255,8 @@ struct LayerArtwork: View {
             case .image:
                 ImageLayerView(layer: layer, asset: layer.imageID.flatMap { images[$0] }, zoom: zoom)
                     .clipShape(layer.cornerShape)
+            case .text:
+                if let style = layer.text { TextLayerView(style: style, color: layer.fill, size: layer.frame.size) }
             }
         }
         .opacity(layer.opacity)
@@ -1290,6 +1366,9 @@ struct InspectorView: View {
                     layerSettings(layer)
                     PositionSection(document: document, items: [layer.id])
                     SizeSection(document: document, layer: layer)
+                    if layer.kind == .text {
+                        TextSection(document: document, layer: layer)
+                    }
                     AppearanceSection(document: document, layer: layer)
                     if layer.kind == .image {
                         imageSettings(layer)
@@ -1467,6 +1546,8 @@ enum CanvasTool {
     case rectangle
     /// Drag to draw an oval (O).
     case oval
+    /// Click to type a line of text, or drag a box for text that wraps (T).
+    case text
 
     /// The kind of shape a drawing tool makes, or nil for other tools.
     var shapeKind: Layer.Kind? {
@@ -1584,6 +1665,10 @@ struct FrameDrawingLayer: View {
     let viewport: CanvasViewport
     /// The shape being drawn, for its outline, or nil for a frame.
     var shape: Layer.Kind? = nil
+    /// The pointer over the canvas.
+    var pointer: PointerStyle = .rectSelection
+    /// The size a click without dragging makes.
+    var clickSize: CGSize = Self.clickSize
     /// The new frame's or shape's rectangle, and where the drag began, in canvas points.
     let onDraw: (CGRect, CGPoint) -> Void
 
@@ -1597,7 +1682,7 @@ struct FrameDrawingLayer: View {
     var body: some View {
         Color.clear
             .contentShape(Rectangle())
-            .pointerStyle(.rectSelection)
+            .pointerStyle(pointer)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -1609,7 +1694,8 @@ struct FrameDrawingLayer: View {
                                                    square: NSEvent.modifierFlags.contains(.shift))
                         start = nil
                         current = nil
-                        onDraw(Self.canvasRect(for: rect, viewport: viewport), viewport.canvasPoint(for: value.startLocation))
+                        onDraw(Self.canvasRect(for: rect, viewport: viewport, clickSize: clickSize),
+                               viewport.canvasPoint(for: value.startLocation))
                     }
             )
             .overlay(alignment: .topLeading) {
@@ -1660,8 +1746,8 @@ struct FrameDrawingLayer: View {
         return CGRect(x: start.x, y: start.y, width: dx, height: dy).standardized
     }
 
-    /// A screen rectangle in canvas points, or a 100×100 frame at its corner for a click.
-    static func canvasRect(for screen: CGRect, viewport: CanvasViewport) -> CGRect {
+    /// A screen rectangle in canvas points, or a `clickSize` one at its corner for a click.
+    static func canvasRect(for screen: CGRect, viewport: CanvasViewport, clickSize: CGSize = clickSize) -> CGRect {
         let origin = CGPoint(
             x: ((screen.minX - viewport.pan.width) / viewport.zoom).rounded(),
             y: ((screen.minY - viewport.pan.height) / viewport.zoom).rounded()

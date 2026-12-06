@@ -165,5 +165,5 @@ private struct StatisticRow: View {
 
 extension Layer.Kind {
     /// "Rectangles", "Ellipses" and so on.
-    var pluralTitle: String { title + "s" }
+    var pluralTitle: String { self == .text ? "Text layers" : title + "s" }
 }

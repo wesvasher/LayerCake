@@ -95,7 +95,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector, text
     }
 
     init(from decoder: Decoder) throws {
@@ -120,7 +120,8 @@ extension Layer: Codable {
             separateCorners: try c.decodeIfPresent(Bool.self, forKey: .separateCorners) ?? false,
             smoothCorners: try c.decodeIfPresent(Bool.self, forKey: .smoothCorners) ?? false,
             cornerSmoothing: try c.decodeIfPresent(CGFloat.self, forKey: .cornerSmoothing) ?? Layer.iOSCornerSmoothing,
-            vector: try c.decodeIfPresent(VectorGraphic.self, forKey: .vector)
+            vector: try c.decodeIfPresent(VectorGraphic.self, forKey: .vector),
+            text: try c.decodeIfPresent(TextStyle.self, forKey: .text)
         )
     }
 
@@ -150,6 +151,7 @@ extension Layer: Codable {
         if smoothCorners { try c.encode(smoothCorners, forKey: .smoothCorners) }
         if cornerSmoothing != Layer.iOSCornerSmoothing { try c.encode(cornerSmoothing, forKey: .cornerSmoothing) }
         try c.encodeIfPresent(vector, forKey: .vector)
+        try c.encodeIfPresent(text, forKey: .text)
     }
 }
 

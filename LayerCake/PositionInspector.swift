@@ -132,6 +132,13 @@ struct PositionSection: View {
 struct SizeSection: View {
     let document: DesignDocument
     let layer: Layer
+
+    /// Typing a text layer's width makes it wrap there; typing its height fixes its size.
+    static func fitText(_ layer: inout Layer, changing keyPath: WritableKeyPath<Layer, CGFloat>) {
+        guard layer.kind == .text else { return }
+        let isWidth = keyPath == \Layer.frame.size.width
+        layer.updateText { $0.sizing = isWidth && $0.sizing != .fixed ? .autoHeight : .fixed }
+    }
     @Environment(\.undoManager) private var undoManager
     @State private var scrubOrigin: Layer?
 
@@ -151,12 +158,20 @@ struct SizeSection: View {
             value: Binding(
                 get: { document.layer(withID: id)?[keyPath: keyPath] ?? 0 },
                 set: { value in
-                    document.updateLayer(id, actionName: "Resize Layer", undoManager: undoManager) { $0[keyPath: keyPath] = value }
+                    document.updateLayer(id, actionName: "Resize Layer", undoManager: undoManager) {
+                        $0[keyPath: keyPath] = value
+                        Self.fitText(&$0, changing: keyPath)
+                    }
                 }
             ),
             minimum: 1,
             onScrubBegan: { scrubOrigin = document.layer(withID: id) },
-            onScrubChanged: { value in document.updateLayerLive(id) { $0[keyPath: keyPath] = value } },
+            onScrubChanged: { value in
+                document.updateLayerLive(id) {
+                    $0[keyPath: keyPath] = value
+                    Self.fitText(&$0, changing: keyPath)
+                }
+            },
             onScrubEnded: {
                 if let start = scrubOrigin {
                     document.commitLiveEdit(from: start, actionName: "Resize Layer", undoManager: undoManager)

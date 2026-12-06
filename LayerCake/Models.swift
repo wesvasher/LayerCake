@@ -4,7 +4,7 @@ import SwiftUI
 /// sharp at any zoom; images are bitmaps kept at their full resolution.
 struct Layer: Identifiable, Hashable {
     enum Kind: String, CaseIterable, Codable {
-        case rectangle, ellipse, line, arrow, vector, image
+        case rectangle, ellipse, line, arrow, vector, image, text
 
         /// The kinds the Add menu makes. Vectors and images come from files instead.
         static let shapes: [Kind] = [.rectangle, .ellipse, .line, .arrow]
@@ -18,6 +18,7 @@ struct Layer: Identifiable, Hashable {
             case .arrow: "Arrow"
             case .vector: "Vector"
             case .image: "Image"
+            case .text: "Text"
             }
         }
 
@@ -30,6 +31,7 @@ struct Layer: Identifiable, Hashable {
             case .arrow: "arrow.right"
             case .vector: "point.bottomleft.forward.to.point.topright.scurvepath"
             case .image: "photo"
+            case .text: "textformat"
             }
         }
 
@@ -39,6 +41,7 @@ struct Layer: Identifiable, Hashable {
             case .rectangle, .ellipse, .vector, .image: CGSize(width: 100, height: 100)
             case .line: CGSize(width: 200, height: 2)
             case .arrow: CGSize(width: 200, height: 16)
+            case .text: CGSize(width: 1, height: 1)
             }
         }
 
@@ -46,7 +49,7 @@ struct Layer: Identifiable, Hashable {
         var defaultFill: Color {
             switch self {
             case .rectangle, .ellipse: Color(red: 217 / 255, green: 217 / 255, blue: 217 / 255)
-            case .line, .arrow, .vector: .black
+            case .line, .arrow, .vector, .text: .black
             case .image: .clear
             }
         }
@@ -84,6 +87,8 @@ struct Layer: Identifiable, Hashable {
     var cornerSmoothing: CGFloat = Layer.iOSCornerSmoothing
     /// For a vector layer, its drawing, stretched to fill `frame`.
     var vector: VectorGraphic? = nil
+    /// For a text layer, its words and how they're set.
+    var text: TextStyle? = nil
 
     /// The smoothing that looks like iOS app icons.
     static let iOSCornerSmoothing: CGFloat = 0.6
@@ -297,6 +302,8 @@ final class DesignDocument {
         didSet {
             // Selecting anything else, or nothing, finishes editing a vector's points.
             if let editing = editingVectorID, selection != .items([editing]) { endEditingVector() }
+            // And typing into a text layer.
+            if let editing = editingTextID, selection != .items([editing]) { endEditingText() }
         }
     }
 
@@ -311,6 +318,99 @@ final class DesignDocument {
         selection = .items([id])
         editingVectorID = id
         selectedVectorNodes = []
+    }
+
+    /// The text layer being typed into on the canvas, if any.
+    private(set) var editingTextID: Layer.ID?
+    /// How things were when typing began: the layer before, and for a new text layer,
+    /// everything before it was added. Typing becomes one undo step when it ends.
+    private var textEditOrigin: (layer: Layer, before: StructureSnapshot?)?
+    /// Where typing's undo step is recorded.
+    private weak var textUndoManager: UndoManager?
+
+    /// Adds an empty text layer with its top-left corner at `point`, in canvas points, and
+    /// starts typing into it: on the topmost artboard under the point, or loose on the
+    /// canvas. With a `width` its text wraps at that width; without one the box follows
+    /// the text. Typing nothing takes it away again, leaving nothing to undo.
+    @discardableResult
+    func addText(at point: CGPoint, width: CGFloat? = nil, undoManager: UndoManager?) -> Layer.ID? {
+        endEditingText()
+        let before = snapshot
+        let a = artboards.lastIndex(where: { !$0.isCanvas && $0.canvasFrame.contains(point) }) ?? canvasBoardIndex()
+        // The canvas board sits at the canvas's origin, so this works for it too.
+        let origin = artboards[a].origin
+        var style = TextStyle()
+        if let width { style.sizing = .autoHeight }
+        var layer = Layer(
+            name: Self.nextName("Text", existing: artboards[a].layers.map(\.name)),
+            kind: .text,
+            frame: CGRect(x: (point.x - origin.x).rounded(), y: (point.y - origin.y).rounded(),
+                          width: max(width?.rounded() ?? 1, 1), height: 1),
+            fill: artboards[a].isCanvas && canvasIsDark ? .white : Layer.Kind.text.defaultFill,
+            text: style
+        )
+        layer.fitText()
+        artboards[a].layers.append(layer)
+        selectedLayerID = layer.id
+        editingTextID = layer.id
+        textEditOrigin = (layer, before)
+        textUndoManager = undoManager
+        return layer.id
+    }
+
+    /// Whether the current page's canvas looks dark, so text loose on it starts white.
+    /// An automatic canvas follows the app's appearance.
+    private var canvasIsDark: Bool {
+        if let scheme = CanvasBackground.colorScheme(for: currentPage.background) { return scheme == .dark }
+        return NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// Selects a text layer and starts typing into it.
+    func beginEditingText(_ id: Layer.ID, undoManager: UndoManager?) {
+        guard let layer = layer(withID: id), layer.kind == .text else { return }
+        if editingTextID == id { return }
+        endEditingText()
+        selection = .items([id])
+        editingTextID = id
+        textEditOrigin = (layer, nil)
+        textUndoManager = undoManager
+    }
+
+    /// Puts what's been typed into the text layer being edited, fitting its box to it.
+    func setEditingText(_ string: String) {
+        guard let id = editingTextID else { return }
+        updateLayerLive(id) { layer in
+            layer.updateText { $0.string = string }
+        }
+    }
+
+    /// Stops typing. The typing is one undo step: "Add Text" for a new layer, or "Edit
+    /// Text". A layer left empty is taken away: a new one without a trace, one that had
+    /// text as an undoable delete.
+    func endEditingText() {
+        guard let id = editingTextID, let origin = textEditOrigin else { return }
+        let undoManager = textUndoManager
+        editingTextID = nil
+        textEditOrigin = nil
+        textUndoManager = nil
+        let isEmpty = layer(withID: id)?.text?.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+        if let before = origin.before {
+            if isEmpty {
+                // Nothing was typed: as if the text tool had never been used.
+                let selectionAfter = selection == .items([id]) ? nil : selection
+                restore(before)
+                selection = selectionAfter
+            } else {
+                lastCoalesceKey = nil
+                registerUndo(restoringStructure: before, actionName: "Add Text", undoManager: undoManager)
+            }
+        } else if isEmpty {
+            // Deleting puts back the text it had before, not the emptied box.
+            updateLayerLive(id) { $0 = origin.layer }
+            delete([id], undoManager: undoManager)
+        } else {
+            commitLiveEdit(from: origin.layer, actionName: "Edit Text", undoManager: undoManager)
+        }
     }
 
     /// Stops editing a vector's points; the layer stays selected.
@@ -561,6 +661,12 @@ final class DesignDocument {
     /// The selected frame. Nil when it's the canvas board, which has no settings of its own.
     var selectedArtboard: Artboard? {
         selectedArtboardID.flatMap(artboard(withID:)).flatMap { $0.isCanvas ? nil : $0 }
+    }
+
+    /// The artboard a layer is on, on any page.
+    func artboard(containing id: Layer.ID) -> Artboard? {
+        guard let (p, a, _) = locate(layer: id) else { return nil }
+        return pages[p].artboards[a]
     }
 
     func artboard(withID id: Artboard.ID) -> Artboard? {

@@ -1,10 +1,28 @@
 import SwiftUI
 
-/// Applies the saved light/dark setting before any window appears.
+/// Applies the saved light/dark setting before any window appears, and shows the
+/// launcher instead of an empty document when LayerCake opens or its Dock icon is
+/// clicked with no windows open.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         AppAppearance.saved.apply()
+    }
+
+    /// The launcher takes the place of a new untitled document.
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows {
+            if let open = Launcher.open {
+                open()
+            } else {
+                NSDocumentController.shared.newDocument(nil)
+            }
+        }
+        return false
     }
 }
 
@@ -35,6 +53,16 @@ struct LayerCakeApp: App {
                 ZoomCommands()
             }
         }
+
+        // The launcher: shown at startup, and from Window → Welcome to LayerCake (⇧⌘1).
+        Window("Welcome to LayerCake", id: LauncherView.windowID) {
+            LauncherView()
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.presented)
+        .restorationBehavior(.disabled)
+        .keyboardShortcut("1", modifiers: [.command, .shift])
 
         // LayerCake → Settings… (⌘,)
         Settings {
