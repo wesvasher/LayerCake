@@ -2484,3 +2484,29 @@ struct NavigatorTests {
         #expect(moved.visibleRect(in: CGSize(width: 200, height: 100)).origin == CGPoint(x: 40, y: 30))
     }
 }
+
+struct NavigatorResizeTests {
+    private let size = CGSize(width: 200, height: 100)
+
+    @Test func draggingACornerZoomsAroundTheOppositeOne() {
+        // Bottom-right corner dragged out to 400 wide, from a top-left anchor at (10, 20).
+        let viewport = CanvasViewport().resized(anchor: CGPoint(x: 10, y: 20), corner: CGPoint(x: 410, y: 60), in: size)
+        #expect(viewport.zoom == 0.5)
+        #expect(viewport.visibleRect(in: size) == CGRect(x: 10, y: 20, width: 400, height: 200))
+    }
+
+    @Test func keepsTheWindowsProportionsUsingTheLargerReach() {
+        // Dragged up and left: 50 across, but 100 down needs 200 across at 2:1.
+        let viewport = CanvasViewport().resized(anchor: CGPoint(x: 300, y: 300), corner: CGPoint(x: 250, y: 200), in: size)
+        #expect(viewport.zoom == 1)
+        #expect(viewport.visibleRect(in: size) == CGRect(x: 100, y: 200, width: 200, height: 100))
+    }
+
+    @Test func staysWithinZoomLimits() {
+        let tiny = CanvasViewport().resized(anchor: .zero, corner: CGPoint(x: 1, y: 1), in: size)
+        #expect(tiny.zoom == CanvasViewport.zoomRange.upperBound)
+        let huge = CanvasViewport().resized(anchor: .zero, corner: CGPoint(x: 100_000, y: 1), in: size)
+        #expect(huge.zoom == CanvasViewport.zoomRange.lowerBound)
+        #expect(huge.visibleRect(in: size).origin == .zero)
+    }
+}

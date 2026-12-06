@@ -388,7 +388,7 @@ struct CanvasView: View {
                 VStack(spacing: FloatingPanel.inset) {
                     LayersPanel(document: document, isCollapsed: $layersCollapsed)
                     if !layersCollapsed {
-                        CanvasNavigator(page: document.currentPage,
+                        CanvasNavigator(page: document.currentPage, images: document.images,
                                         viewport: Binding(get: { camera.viewport }, set: { camera.viewport = $0 }),
                                         canvasSize: canvasSize)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -1143,8 +1143,21 @@ struct ArtboardView: View {
         document.updateLayerLive(start.id) { $0.frame = frame }
     }
 
-    @ViewBuilder
     private func shape(for layer: Layer) -> some View {
+        LayerArtwork(layer: layer, images: document.images, zoom: zoom)
+    }
+}
+
+/// How a layer looks, filling its own box, unmoved and unturned: the one drawing of
+/// each kind of layer, shared by the canvas and the navigator's preview.
+struct LayerArtwork: View {
+    let layer: Layer
+    /// The document's pictures, for an image layer.
+    let images: [UUID: ImageAsset]
+    /// How far it's magnified on screen, so images pick a sharp enough picture.
+    var zoom: CGFloat = 1
+
+    var body: some View {
         Group {
             switch layer.kind {
             case .rectangle: layer.cornerShape.fill(layer.fill)
@@ -1154,7 +1167,7 @@ struct ArtboardView: View {
             case .vector:
                 if let graphic = layer.vector { VectorLayerView(graphic: graphic, size: layer.frame.size) }
             case .image:
-                ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] }, zoom: zoom)
+                ImageLayerView(layer: layer, asset: layer.imageID.flatMap { images[$0] }, zoom: zoom)
                     .clipShape(layer.cornerShape)
             }
         }

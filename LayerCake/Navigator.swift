@@ -47,6 +47,21 @@ extension CanvasViewport {
         CGRect(origin: canvasPoint(for: .zero), size: CGSize(width: size.width / zoom, height: size.height / zoom))
     }
 
+    /// The view zoomed so it shows a rectangle with one corner held at `anchor` and the
+    /// opposite one dragged towards `corner`, keeping the proportions of a view of `size`,
+    /// as when a corner of the navigator's rectangle is dragged. The rectangle reaches
+    /// whichever of the pointer's two distances needs the larger one, within the zoom limits.
+    func resized(anchor: CGPoint, corner: CGPoint, in size: CGSize) -> CanvasViewport {
+        guard size.width > 0, size.height > 0 else { return self }
+        let aspect = size.width / size.height
+        let width = max(abs(corner.x - anchor.x), abs(corner.y - anchor.y) * aspect, 0.0001)
+        let zoom = min(max(size.width / width, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        let shown = CGSize(width: size.width / zoom, height: size.height / zoom)
+        let origin = CGPoint(x: corner.x < anchor.x ? anchor.x - shown.width : anchor.x,
+                             y: corner.y < anchor.y ? anchor.y - shown.height : anchor.y)
+        return CanvasViewport(pan: CGSize(width: -origin.x * zoom, height: -origin.y * zoom), zoom: zoom)
+    }
+
     /// The same zoom, panned so the view's top-left corner shows canvas point `origin`.
     func showing(origin: CGPoint) -> CanvasViewport {
         var result = self
@@ -55,11 +70,14 @@ extension CanvasViewport {
     }
 }
 
-/// The canvas navigator, fixed under the Layers panel: the outlines of the page's
-/// artboards and of the shapes loose on the canvas, and a rectangle for the part the
-/// window shows. Drag the rectangle to pan around; pressing elsewhere moves it there first.
+/// The canvas navigator, fixed under the Layers panel: a small picture of the page, its
+/// artboards and the shapes loose on the canvas, and a rectangle for the part the
+/// window shows, in the window's proportions. Drag the rectangle to pan around; pressing
+/// elsewhere moves it there first. Drag a corner to zoom: the opposite corner stays put.
 struct CanvasNavigator: View {
     let page: Page
+    /// The document's pictures, for image layers in the preview.
+    let images: [UUID: ImageAsset]
     @Binding var viewport: CanvasViewport
     /// The canvas view's size, for the part of the canvas it shows.
     let canvasSize: CGSize
@@ -69,6 +87,10 @@ struct CanvasNavigator: View {
     @State private var dragMap: NavigatorMap?
     /// The view's top-left canvas point as the current drag began.
     @State private var dragOrigin: CGPoint?
+    /// The corner that stays put while another is dragged, in canvas points.
+    @State private var resizeAnchor: CGPoint?
+
+    private static let space = "navigator"
 
     static let height: CGFloat = 150
 
@@ -79,6 +101,7 @@ struct CanvasNavigator: View {
                                               size: geometry.size)
             let viewRect = map.rect(for: visible)
             ZStack(alignment: .topLeading) {
+                preview(map)
                 outlines(map)
                 Rectangle()
                     .fill(Color.accentColor.opacity(0.1))
@@ -86,12 +109,16 @@ struct CanvasNavigator: View {
                     .frame(width: max(viewRect.width, 4), height: max(viewRect.height, 4))
                     .offset(x: viewRect.minX, y: viewRect.minY)
                     .pointerStyle(dragMap == nil ? .grabIdle : .grabActive)
+                ForEach(Corner.allCases, id: \.self) { corner in
+                    cornerHandle(corner, map: map, viewRect: viewRect, visible: visible)
+                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .contentShape(Rectangle())
+            .coordinateSpace(.named(Self.space))
             .clipped()
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
                     .onChanged { value in
                         if dragMap == nil {
                             dragMap = map
@@ -120,23 +147,112 @@ struct CanvasNavigator: View {
         .accessibilityLabel("Canvas navigator")
     }
 
-    /// The artboards, lightly filled, and the loose shapes, as thin outlines.
+    enum Corner: CaseIterable {
+        case topLeading, topTrailing, bottomLeading, bottomTrailing
+
+        var x: CGFloat { self == .topLeading || self == .bottomLeading ? 0 : 1 }
+        var y: CGFloat { self == .topLeading || self == .topTrailing ? 0 : 1 }
+        var pointerPosition: FrameResizePosition {
+            switch self {
+            case .topLeading: .topLeading
+            case .topTrailing: .topTrailing
+            case .bottomLeading: .bottomLeading
+            case .bottomTrailing: .bottomTrailing
+            }
+        }
+
+        func point(in rect: CGRect) -> CGPoint {
+            CGPoint(x: rect.minX + rect.width * x, y: rect.minY + rect.height * y)
+        }
+
+        func opposite(in rect: CGRect) -> CGPoint {
+            CGPoint(x: rect.minX + rect.width * (1 - x), y: rect.minY + rect.height * (1 - y))
+        }
+    }
+
+    /// A small square on a corner of the view's rectangle that zooms when dragged.
+    private func cornerHandle(_ corner: Corner, map: NavigatorMap, viewRect: CGRect, visible: CGRect) -> some View {
+        Rectangle()
+            .fill(.white)
+            .stroke(Color.accentColor, lineWidth: 1)
+            .frame(width: 6, height: 6)
+            // A bigger target than the square itself.
+            .padding(4)
+            .contentShape(Rectangle())
+            .pointerStyle(.frameResize(position: corner.pointerPosition))
+            .position(corner.point(in: viewRect))
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
+                    .onChanged { value in
+                        if dragMap == nil {
+                            dragMap = map
+                            resizeAnchor = corner.opposite(in: visible)
+                        }
+                        guard let held = dragMap, let anchor = resizeAnchor else { return }
+                        viewport = viewport.resized(anchor: anchor, corner: held.canvasPoint(for: value.location), in: canvasSize)
+                    }
+                    .onEnded { _ in
+                        dragMap = nil
+                        resizeAnchor = nil
+                    }
+            )
+            .help("Drag to zoom")
+    }
+
+    /// The page drawn small: each artboard's background and shapes, cut off at its edges,
+    /// then the loose shapes on top, as the canvas stacks them. Flattened into one picture,
+    /// so it costs the same to draw however much is on the page.
+    private func preview(_ map: NavigatorMap) -> some View {
+        let world = map.world
+        let origin = map.point(for: world.origin)
+        return ZStack(alignment: .topLeading) {
+            ForEach(page.artboards) { board in
+                ArtboardPreview(artboard: board, images: images, zoom: map.scale)
+                    .offset(x: board.origin.x - world.minX, y: board.origin.y - world.minY)
+            }
+        }
+        .frame(width: world.width, height: world.height, alignment: .topLeading)
+        .scaleEffect(map.scale, anchor: .topLeading)
+        .frame(width: world.width * map.scale, height: world.height * map.scale, alignment: .topLeading)
+        // Flattened before it's moved into place, or the move would push part of it
+        // outside the picture and cut it off.
+        .drawingGroup()
+        .offset(x: origin.x, y: origin.y)
+        .allowsHitTesting(false)
+    }
+
+    /// A thin edge round each artboard, so it shows even when its background matches the panel.
     private func outlines(_ map: NavigatorMap) -> some View {
         Canvas { context, _ in
-            let line = Color.primary.opacity(0.45)
-            for board in page.artboards {
-                if board.isCanvas {
-                    for layer in board.layers where !board.isHidden(layer.id) {
-                        let rect = map.rect(for: layer.visualBounds)
-                        context.stroke(Path(rect.insetBy(dx: -0.25, dy: -0.25)), with: .color(line), lineWidth: 0.75)
-                    }
-                } else {
-                    let rect = map.rect(for: board.canvasFrame)
-                    context.fill(Path(rect), with: .color(Color.primary.opacity(0.08)))
-                    context.stroke(Path(rect), with: .color(line), lineWidth: 1)
-                }
+            for board in page.artboards where !board.isCanvas {
+                context.stroke(Path(map.rect(for: board.canvasFrame)), with: .color(Color.primary.opacity(0.3)), lineWidth: 0.75)
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// One artboard as it looks, without handles or anything to click: its background and
+/// its shown layers, cut off at its edges. The canvas board has neither background nor edges.
+struct ArtboardPreview: View {
+    let artboard: Artboard
+    let images: [UUID: ImageAsset]
+    var zoom: CGFloat = 1
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if !artboard.isCanvas {
+                Rectangle().fill(artboard.background)
+            }
+            ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
+                LayerArtwork(layer: layer, images: images, zoom: zoom)
+                    .frame(width: layer.frame.width, height: layer.frame.height)
+                    .scaleEffect(x: layer.flipX ? -1 : 1, y: layer.flipY ? -1 : 1)
+                    .rotationEffect(.degrees(layer.rotation))
+                    .offset(x: layer.frame.minX, y: layer.frame.minY)
+            }
+        }
+        .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
+        .clipShape(Rectangle().inset(by: artboard.isCanvas ? -100_000 : 0))
     }
 }
