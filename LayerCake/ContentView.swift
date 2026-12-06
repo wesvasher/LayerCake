@@ -735,10 +735,10 @@ struct ArtboardView: View {
                     .allowsHitTesting(false)
             }
         }
-        // Clicking an empty part of a frame clears the selection. The canvas board has no
-        // empty part of its own: clicks there are on the canvas. (A content shape would
+        // Clicking an empty part of an artboard selects the artboard. The canvas board has
+        // no empty part of its own: clicks there are on the canvas. (A content shape would
         // also limit where its loose shapes take clicks, so it gets none.)
-        .modifier(EmptyAreaTap(isOn: !artboard.isCanvas) { document.selection = nil })
+        .modifier(EmptyAreaTap(isOn: !artboard.isCanvas) { document.selectedArtboardID = artboard.id })
         // Pressing or releasing ⌘, ⇧ or ⌥ mid-drag takes effect without waiting for the mouse to move.
         .onModifierKeysChanged(mask: [.command, .shift, .option]) { _, _ in
             if dragOrigin != nil || !moveOrigins.isEmpty { applyDrag() }
