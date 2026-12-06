@@ -1601,3 +1601,20 @@ struct AppearanceTests {
         #expect(Scrubbing.value(fromRaw: -5, minimum: 0, maximum: 100) == 0)
     }
 }
+
+struct ZoomToolTests {
+    @Test func aRectangleFillsTheViewCentred() {
+        let viewport = CanvasViewport().fitting(CGRect(x: 100, y: 100, width: 200, height: 100), in: CGSize(width: 800, height: 600))
+        // 800 wide / 200 = 4, 600 high / 100 = 6: the narrower fit wins.
+        #expect(viewport.zoom == 4)
+        // The rectangle's middle (200, 150) lands in the view's middle (400, 300).
+        #expect(viewport.pan == CGSize(width: 400 - 800, height: 300 - 600))
+    }
+
+    @Test func zoomStaysWithinItsLimits() {
+        let tiny = CanvasViewport().fitting(CGRect(x: 0, y: 0, width: 1, height: 1), in: CGSize(width: 800, height: 600))
+        #expect(tiny.zoom == CanvasViewport.zoomRange.upperBound)
+        let empty = CanvasViewport(pan: CGSize(width: 5, height: 5), zoom: 2)
+        #expect(empty.fitting(.zero, in: CGSize(width: 800, height: 600)) == empty)
+    }
+}

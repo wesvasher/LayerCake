@@ -20,6 +20,18 @@ struct CanvasViewport: Equatable, Codable, Sendable {
 
     /// The viewport after dragging by `translation` from a drag that began at `start`.
     /// The content follows the pointer.
+    /// The viewport that shows `rect` (in canvas points) as large as fits in a view of
+    /// `size`, centred, within the zoom limits.
+    func fitting(_ rect: CGRect, in size: CGSize) -> CanvasViewport {
+        guard rect.width > 0, rect.height > 0, size.width > 0, size.height > 0 else { return self }
+        let fit = min(size.width / rect.width, size.height / rect.height)
+        let zoom = min(max(fit, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        return CanvasViewport(
+            pan: CGSize(width: size.width / 2 - rect.midX * zoom, height: size.height / 2 - rect.midY * zoom),
+            zoom: zoom
+        )
+    }
+
     /// The canvas point shown at `point` in the view.
     func canvasPoint(for point: CGPoint) -> CGPoint {
         CGPoint(x: (point.x - pan.width) / zoom, y: (point.y - pan.height) / zoom)

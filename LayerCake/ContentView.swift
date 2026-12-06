@@ -102,7 +102,8 @@ struct DocumentWindow: View {
         )
     }
 
-    /// F switches to drawing a frame, and again back. Escape puts the frame tool down,
+    /// F switches to drawing a frame, and Z to the zoom tool; pressing either again goes
+    /// back to moving. Escape puts the frame or zoom tool down,
     /// or else steps out of the selection: to the shape's group, then the next group up,
     /// then the frame, then nothing.
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -117,6 +118,10 @@ struct DocumentWindow: View {
         }
         if event.charactersIgnoringModifiers?.lowercased() == "f" {
             tool = tool == .frame ? .move : .frame
+            return true
+        }
+        if event.charactersIgnoringModifiers?.lowercased() == "z" {
+            tool = tool == .zoom ? .move : .zoom
             return true
         }
         return false
@@ -153,6 +158,8 @@ struct CanvasView: View {
     /// A shape drag under way: its frame, drawn on top so the shapes show outside it,
     /// and the frame they'd go into if let go now, which gets a highlight.
     @State private var shapeMove: ShapeMove?
+    /// The canvas view's size, for fitting a zoomed-to rectangle.
+    @State private var canvasSize: CGSize = .zero
     /// Where the floating Layers panel sits, so canvas scrolling leaves it alone.
     @State private var layersPanelFrame = CGRect.null
     @Environment(\.undoManager) private var undoManager
@@ -177,6 +184,7 @@ struct CanvasView: View {
                     .scaleEffect(viewport.zoom, anchor: .topLeading)
                     .offset(viewport.pan)
             }
+            .overlay(alignment: .topLeading) { frameLabels }
             .clipped()
             // With the frame tool, dragging anywhere draws a new frame, even over other frames.
             .overlay {
@@ -187,6 +195,22 @@ struct CanvasView: View {
                     }
                 }
             }
+            // With the zoom tool, a dragged rectangle fills the view; a click zooms in.
+            // Either way it goes back to the move tool, like the frame tool.
+            .overlay {
+                if tool == .zoom {
+                    ZoomToolLayer { rect in
+                        let canvasRect = CGRect(origin: viewport.canvasPoint(for: rect.origin),
+                                                size: CGSize(width: rect.width / viewport.zoom, height: rect.height / viewport.zoom))
+                        withAnimation(.snappy(duration: 0.25)) { viewport = viewport.fitting(canvasRect, in: canvasSize) }
+                        tool = .move
+                    } onClick: { point, zoomOut in
+                        withAnimation(.snappy(duration: 0.25)) { viewport = viewport.zoomed(by: zoomOut ? 0.5 : 2, around: point) }
+                        tool = .move
+                    }
+                }
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
             // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
             .contentShape(Rectangle())
             .overlay(alignment: .bottomTrailing) {
@@ -237,18 +261,18 @@ struct CanvasView: View {
             }
     }
 
-    /// Every artboard at its own position on the canvas, with its name above it.
+    /// Every artboard at its own position on the canvas. Names are drawn separately, in `frameLabels`.
     private var artboards: some View {
         ZStack(alignment: .topLeading) {
             ForEach(document.artboards) { artboard in
-                artboardWithLabel(artboard)
+                artboardView(artboard)
                     .offset(x: artboard.origin.x, y: artboard.origin.y)
                     .zIndex(shapeMove?.source == artboard.id ? 1 : 0)
             }
         }
     }
 
-    private func artboardWithLabel(_ artboard: Artboard) -> some View {
+    private func artboardView(_ artboard: Artboard) -> some View {
         let isSelected = document.selectedArtboardID == artboard.id
         let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
         let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
@@ -261,24 +285,47 @@ struct CanvasView: View {
             .overlay(alignment: .topLeading) {
                 if isSelected { frameHandles(for: artboard) }
             }
-            // An overlay, so the label sits above the frame without moving it.
-            .overlay(alignment: .topLeading) {
-                Text(artboard.name)
-                    .font(.system(size: 11))
-                    .foregroundStyle(highlight == .none ? Color.secondary : Color.frameLabelHighlight)
-                    .fixedSize()
-                    .contentShape(Rectangle())
-                    .onHover { inside in
-                        if inside {
-                            hoveredArtboardID = artboard.id
-                        } else if hoveredArtboardID == artboard.id {
-                            hoveredArtboardID = nil
-                        }
-                    }
-                    .onTapGesture { document.selectedArtboardID = artboard.id }
-                    .gesture(frameMoveGesture(for: artboard))
-                    .alignmentGuide(.top) { $0[.bottom] + 6 }
+    }
+
+    /// Every frame's name, just above its top-left corner. Drawn outside the zoomed
+    /// canvas, so names stay the same size and sharp at any zoom, like Figma's.
+    private var frameLabels: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(document.artboards) { artboard in
+                frameLabel(artboard)
+                    .offset(x: artboard.origin.x * viewport.zoom + viewport.pan.width,
+                            y: artboard.origin.y * viewport.zoom + viewport.pan.height)
             }
+        }
+    }
+
+    /// A frame's name. Click it to select the frame, or drag it to move the frame.
+    /// A name longer than the frame is on screen is cut short.
+    private func frameLabel(_ artboard: Artboard) -> some View {
+        let isSelected = document.selectedArtboardID == artboard.id
+        let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
+        return Text(artboard.name)
+            .font(.system(size: 11))
+            .foregroundStyle(isSelected || isHovered ? Color.frameLabelHighlight : Color.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: max(artboard.size.width * viewport.zoom, 24), alignment: .leading)
+            .fixedSize()
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside {
+                    hoveredArtboardID = artboard.id
+                } else if hoveredArtboardID == artboard.id {
+                    hoveredArtboardID = nil
+                }
+            }
+            .onTapGesture { document.selectedArtboardID = artboard.id }
+            .gesture(frameMoveGesture(for: artboard))
+            // Its bottom sits 6 points above the frame's top edge. Laid out in a frame of no
+            // height at the canvas's corner and then moved, so it's never laid out off the
+            // canvas, where it wouldn't be drawn.
+            .padding(.bottom, 6)
+            .frame(height: 0, alignment: .bottomLeading)
     }
 
     /// Square handles on a selected frame's corners. Each stays 7 points on screen.
@@ -933,11 +980,11 @@ struct InspectorView: View {
                     // One point per pixel, or the size it was on a 2× or 3× screen.
                     LabeledContent("Scale") {
                         HStack(spacing: 4) {
-                            ForEach([(1, "1:1"), (2, "1/2"), (3, "1/3")], id: \.0) { divisor, title in
+                            ForEach([(1, "1:1"), (2, "@2x"), (3, "@3x")], id: \.0) { divisor, title in
                                 Button(title) {
                                     document.setImageSize(layer.id, divisor: CGFloat(divisor), undoManager: undoManager)
                                 }
-                                .help(divisor == 1 ? "One point per pixel" : "\(title) of the pixel size")
+                                .help(divisor == 1 ? "One point per pixel" : "As a \(title) image: 1/\(divisor) of the pixel size")
                             }
                         }
                         .controlSize(.small)
@@ -1055,6 +1102,57 @@ enum CanvasTool {
     case move
     /// Draw a new frame (F).
     case frame
+    /// Drag a rectangle to zoom to it, or click to zoom in (Z).
+    case zoom
+}
+
+/// The zoom tool, over the whole canvas: drag a rectangle to fill the view with it, or
+/// click to zoom in twice as far around the pointer. Hold ⌥ while clicking to zoom out.
+struct ZoomToolLayer: View {
+    /// The dragged rectangle, in the canvas view's points.
+    let onZoomTo: (CGRect) -> Void
+    /// Where the click was, in the canvas view's points, and whether ⌥ was held.
+    let onClick: (CGPoint, Bool) -> Void
+
+    @State private var start: CGPoint?
+    @State private var current: CGPoint?
+
+    /// A drag this short, in screen points, counts as a click.
+    private static let clickSlop: CGFloat = 3
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .pointerStyle(.zoomIn)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        start = value.startLocation
+                        current = value.location
+                    }
+                    .onEnded { value in
+                        let rect = FrameDrawingLayer.screenRect(from: value.startLocation, to: value.location, square: false)
+                        start = nil
+                        current = nil
+                        if rect.width < Self.clickSlop && rect.height < Self.clickSlop {
+                            onClick(value.location, NSEvent.modifierFlags.contains(.option))
+                        } else {
+                            onZoomTo(rect)
+                        }
+                    }
+            )
+            .overlay(alignment: .topLeading) {
+                if let start, let current {
+                    let rect = FrameDrawingLayer.screenRect(from: start, to: current, square: false)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.05))
+                        .strokeBorder(Color.secondary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
 }
 
 /// Covers the canvas while the frame tool is on: the pointer is a crosshair, and dragging
