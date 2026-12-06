@@ -38,6 +38,14 @@ struct CanvasViewport: Equatable, Codable, Sendable {
         )
     }
 
+    /// Where a file opens when it has no saved view: `rect` centred in `visible`, zoomed
+    /// out to fit inside `margin` if it's too big, but never zoomed in past 100%.
+    static func opening(_ rect: CGRect, in visible: CGRect, margin: CGFloat) -> CanvasViewport {
+        let fitted = CanvasViewport().fitting(rect, in: visible, margin: margin)
+        guard fitted.zoom > 1 else { return fitted }
+        return CanvasViewport(pan: CGSize(width: visible.midX - rect.midX, height: visible.midY - rect.midY), zoom: 1)
+    }
+
     /// The canvas point shown at `point` in the view.
     func canvasPoint(for point: CGPoint) -> CGPoint {
         CGPoint(x: (point.x - pan.width) / zoom, y: (point.y - pan.height) / zoom)

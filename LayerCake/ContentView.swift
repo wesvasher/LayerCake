@@ -87,7 +87,7 @@ struct DocumentWindow: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             // Turns on the frame tool, like pressing F.
-                            Button("Frame", systemImage: "number") { tool = .frame }
+                            Button("Artboard", systemImage: "number") { tool = .frame }
                             Divider()
                             ForEach(Layer.Kind.shapes, id: \.self) { kind in
                                 // Into the frame the Layers panel shows, or loose in the middle of the view.
@@ -98,7 +98,7 @@ struct DocumentWindow: View {
                         } label: {
                             Label("Add", systemImage: "plus")
                         }
-                        .help("Add a frame (F) or a shape")
+                        .help("Add an artboard (F) or a shape")
                     }
                 }
         }
@@ -204,6 +204,9 @@ struct CanvasView: View {
     /// Where the floating panels sit, so canvas scrolling leaves them alone.
     @State private var layersPanelFrame = CGRect.null
     @State private var designPanelFrame = CGRect.null
+    /// A file with no saved view, such as a new one, opens with its artboards centred
+    /// between the panels.
+    @State private var needsOpeningView: Bool
     @Environment(\.undoManager) private var undoManager
 
     private static let space = "canvas"
@@ -211,6 +214,8 @@ struct CanvasView: View {
 
     /// Room left around a frame zoomed to, enough for its name above it.
     static let frameZoomMargin: CGFloat = 40
+    /// How long a new window keeps centring its artboards while its size settles.
+    static let openingSettleTime: Duration = .milliseconds(600)
 
     /// The canvas not covered by the open panels, in the canvas view's points.
     private var visibleCanvas: CGRect {
@@ -234,6 +239,7 @@ struct CanvasView: View {
         self.camera = camera
         _layersCollapsed = layersCollapsed
         _designCollapsed = designCollapsed
+        _needsOpeningView = State(initialValue: document.viewState.viewport == nil)
     }
 
     var body: some View {
@@ -325,7 +331,19 @@ struct CanvasView: View {
                     viewport = viewport.fitting(request.rect, in: visibleCanvas, margin: Self.frameZoomMargin)
                 }
             }
-            // Saved with this file only; new files open at 100%.
+            // A new window settles its size over its first moments, starting out tiny, so
+            // the artboards are centred again each time it changes until then.
+            .onChange(of: visibleCanvas, initial: true) { _, visible in
+                guard needsOpeningView, visible.width > 0, visible.height > 0,
+                      let content = document.currentPage.contentBounds else { return }
+                viewport = .opening(content, in: visible, margin: Self.frameZoomMargin)
+            }
+            .task {
+                guard needsOpeningView else { return }
+                try? await Task.sleep(for: Self.openingSettleTime)
+                needsOpeningView = false
+            }
+            // Saved with this file only; files without one open centred on their artboards.
             .onChange(of: viewport) { _, viewport in
                 document.updateViewState(makeDefault: false) { $0.viewport = viewport }
             }
@@ -470,7 +488,7 @@ struct CanvasView: View {
             }
             .onEnded { _ in
                 if let start = frameMoveOrigin {
-                    document.commitLiveEdit(from: start, actionName: "Move Frame", undoManager: undoManager)
+                    document.commitLiveEdit(from: start, actionName: "Move Artboard", undoManager: undoManager)
                 }
                 frameMoveOrigin = nil
             }
@@ -499,7 +517,7 @@ struct CanvasView: View {
             }
             .onEnded { _ in
                 if let start = frameResizeOrigin {
-                    document.commitReframe(from: start, actionName: "Resize Frame", undoManager: undoManager)
+                    document.commitReframe(from: start, actionName: "Resize Artboard", undoManager: undoManager)
                 }
                 frameResizeOrigin = nil
             }
@@ -1192,7 +1210,7 @@ struct InspectorView: View {
 
     @ViewBuilder
     private func artboardSettings(_ artboard: Artboard) -> some View {
-        NameHeader(name: binding(artboard, \.name, action: "Rename Frame", coalesce: true), detail: "Frame")
+        NameHeader(name: binding(artboard, \.name, action: "Rename Artboard", coalesce: true), detail: "Artboard")
         InspectorSection("Size") {
             InspectorRow {
                 artboardBox("W", artboard, \.size.width)
@@ -1220,7 +1238,7 @@ struct InspectorView: View {
     /// A frame's width or height. Typing is undone per commit; a middle-button scrub in one step.
     private func artboardBox(_ label: String, _ artboard: Artboard, _ keyPath: WritableKeyPath<Artboard, CGFloat>) -> some View {
         let id = artboard.id
-        let action = "Resize Frame"
+        let action = "Resize Artboard"
         return NumberBox(
             label: label,
             value: binding(artboard, keyPath, action: action),

@@ -242,6 +242,14 @@ struct Page: Identifiable, Hashable, Codable {
     /// Its frames, without the canvas board.
     var frames: [Artboard] { artboards.filter { !$0.isCanvas } }
 
+    /// The box around every artboard and everything loose on the canvas, in canvas
+    /// points, or nil for an empty canvas.
+    var contentBounds: CGRect? {
+        let boxes = artboards.compactMap { board in board.isCanvas ? board.contentBounds : board.canvasFrame }
+        guard let first = boxes.first else { return nil }
+        return boxes.dropFirst().reduce(first) { $0.union($1) }
+    }
+
     /// In the app a page is called a canvas: "Canvas 1", "Canvas 2" and so on.
     static let namePrefix = "Canvas"
     static func defaultName(_ number: Int) -> String { "\(namePrefix) \(number)" }
@@ -428,7 +436,7 @@ final class DesignDocument {
     /// layout set by hand.
     static func untitled(settings: UserDefaults = .standard) -> DesignDocument {
         let document = DesignDocument(artboards: [
-            Artboard(name: "Frame 1", origin: CGPoint(x: 60, y: 80), size: CGSize(width: 800, height: 600), layers: [])
+            Artboard(name: "Artboard 1", origin: CGPoint(x: 60, y: 80), size: CGSize(width: 800, height: 600), layers: [])
         ], settings: settings)
         document.viewState = ViewState.newFileDefault(in: settings)
         return document
@@ -572,12 +580,12 @@ final class DesignDocument {
     func addArtboard(at rect: CGRect, undoManager: UndoManager?) -> Artboard.ID {
         let rect = rect.standardized
         let artboard = Artboard(
-            name: Self.nextName("Frame", existing: artboards.map(\.name)),
+            name: Self.nextName("Artboard", existing: artboards.map(\.name)),
             origin: CGPoint(x: rect.minX.rounded(), y: rect.minY.rounded()),
             size: CGSize(width: max(rect.width.rounded(), 1), height: max(rect.height.rounded(), 1)),
             layers: []
         )
-        changeStructure(actionName: "New Frame", undoManager: undoManager) {
+        changeStructure(actionName: "New Artboard", undoManager: undoManager) {
             // Below the canvas board, so loose shapes stay on top.
             artboards.insert(artboard, at: artboards.firstIndex(where: \.isCanvas) ?? artboards.endIndex)
             selectedArtboardID = artboard.id

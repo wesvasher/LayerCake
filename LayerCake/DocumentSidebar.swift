@@ -126,7 +126,7 @@ private struct FramesSection: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SidebarHeader(title: "Frames", addHelp: "New Frame") {
+            SidebarHeader(title: "Artboards", addHelp: "New Artboard") {
                 document.addArtboard(undoManager: undoManager)
             }
             List(selection: frameSelection) {
@@ -138,7 +138,7 @@ private struct FramesSection: View {
             .listStyle(.sidebar)
             .overlay {
                 if document.frames.isEmpty {
-                    Text("No frames on this canvas. Click + to add one.")
+                    Text("No artboards on this canvas. Click + to add one.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

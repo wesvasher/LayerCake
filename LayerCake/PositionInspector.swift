@@ -359,9 +359,7 @@ struct SmoothingSwitch: View {
     var body: some View {
         HStack(spacing: 6) {
             Toggle("Smooth corners", isOn: Binding(get: { isOn }, set: { if $0 != isOn { action() } }))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .labelsHidden()
+                .toggleStyle(TinySwitchStyle())
             Text("Smooth")
                 .lineLimit(1)
                 .contentShape(Rectangle())
@@ -370,6 +368,36 @@ struct SmoothingSwitch: View {
         }
         .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight, alignment: .leading)
         .help(isOn ? "Turn off corner smoothing" : "Smooth the corners, like iOS icons")
+    }
+}
+
+/// A switch about half the size of the smallest standard one, for a dense panel: a pill
+/// that fills with the accent color, with a white knob that slides across.
+struct TinySwitchStyle: ToggleStyle {
+    static let size = CGSize(width: 18, height: 10)
+
+    func makeBody(configuration: Configuration) -> some View {
+        let size = Self.size
+        let knob = size.height - 2
+        Button {
+            withAnimation(.snappy(duration: 0.15)) { configuration.isOn.toggle() }
+        } label: {
+            Capsule()
+                .fill(configuration.isOn ? Color.accentColor : Color.primary.opacity(0.2))
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(.white)
+                        .shadow(color: .black.opacity(0.25), radius: 0.5, y: 0.5)
+                        .frame(width: knob, height: knob)
+                        .padding(1)
+                }
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+        }
     }
 }
 

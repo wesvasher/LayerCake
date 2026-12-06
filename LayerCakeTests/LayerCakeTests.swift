@@ -559,12 +559,12 @@ struct PageTests {
         let firstPage = document.currentPageID
         let secondPage = document.addPage(undoManager: nil)
         document.addArtboard(undoManager: nil)
-        #expect(document.artboards.map(\.name) == ["Frame 1"])
+        #expect(document.artboards.map(\.name) == ["Artboard 1"])
 
         document.showPage(firstPage)
         #expect(document.artboards.map(\.name) == ["Desktop"])
         document.showPage(secondPage)
-        #expect(document.artboards.map(\.name) == ["Frame 1"])
+        #expect(document.artboards.map(\.name) == ["Artboard 1"])
     }
 
     @Test func renamingTrimsAndIgnoresBlankNames() {
@@ -602,11 +602,11 @@ struct PageTests {
         let existing = document.artboards[0]
         let id = document.addArtboard(undoManager: nil)
         let added = document.artboard(withID: id)!
-        #expect(added.name == "Frame 1")
+        #expect(added.name == "Artboard 1")
         #expect(added.origin == CGPoint(x: existing.canvasFrame.maxX + 100, y: existing.origin.y))
         #expect(document.selectedArtboardID == id)
         #expect(document.addArtboard(undoManager: nil) != id)
-        #expect(document.artboards.last?.name == "Frame 2")
+        #expect(document.artboards.last?.name == "Artboard 2")
     }
 
     @Test func nextNameCountsPastTheHighestNumber() {
@@ -1007,7 +1007,7 @@ struct DesignFileTests {
     @Test func anUntitledDesignHasOneEmptyFrame() {
         let document = DesignDocument.untitled()
         #expect(document.pages.count == 1)
-        #expect(document.artboards.map(\.name) == ["Frame 1"])
+        #expect(document.artboards.map(\.name) == ["Artboard 1"])
         #expect(document.artboards[0].layers.isEmpty)
     }
 }
@@ -1155,7 +1155,7 @@ struct FrameDrawingTests {
         let id = document.addArtboard(at: CGRect(x: 10.4, y: 20.6, width: 300.2, height: 200), undoManager: undo)
         #expect(document.selectedArtboardID == id)
         #expect(document.artboard(withID: id)?.canvasFrame == CGRect(x: 10, y: 21, width: 300, height: 200))
-        #expect(document.artboard(withID: id)?.name == "Frame 2")
+        #expect(document.artboard(withID: id)?.name == "Artboard 2")
         undo.undo()
         #expect(document.artboards.count == 1)
     }
@@ -1246,7 +1246,7 @@ struct ImageImportTests {
     }
 
     @Test func droppedOnAFrameGoesInItCentredOnThePointer() throws {
-        let document = DesignDocument.untitled() // Frame 1: 800×600 at (60, 80)
+        let document = DesignDocument.untitled() // Artboard 1: 800×600 at (60, 80)
         let image = try #require(ImageImport.read(data: try imageData(width: 200, height: 100, dpi: 72), name: "Pic"))
         let ids = document.addImages([image], at: CGPoint(x: 360, y: 280), undoManager: nil)
         let id = try #require(ids.first)
@@ -2187,5 +2187,31 @@ extension DesignDocument {
         #expect(layer.cornerSmoothingPreset?.name == "iOS")
         layer.smoothCorners = false
         #expect(layer.cornerSmoothingPreset == nil)
+    }
+}
+
+@Suite struct OpeningViewTests {
+    let visible = CGRect(x: 250, y: 0, width: 800, height: 700)
+
+    @Test func smallContentIsCentredAtActualSize() {
+        let viewport = CanvasViewport.opening(CGRect(x: 60, y: 80, width: 400, height: 300), in: visible, margin: 40)
+        #expect(viewport.zoom == 1)
+        // The middle of the content lands in the middle of the visible area.
+        #expect(viewport.pan.width + 260 == visible.midX && viewport.pan.height + 230 == visible.midY)
+    }
+
+    @Test func largeContentZoomsOutToFit() {
+        let content = CGRect(x: 60, y: 80, width: 1600, height: 1200)
+        let viewport = CanvasViewport.opening(content, in: visible, margin: 40)
+        // 720 points across inside the margins, for 1600 of content.
+        #expect(abs(viewport.zoom - 0.45) < 0.0001)
+        #expect(abs(viewport.pan.width + content.midX * viewport.zoom - visible.midX) < 0.0001)
+        #expect(abs(viewport.pan.height + content.midY * viewport.zoom - visible.midY) < 0.0001)
+    }
+
+    @MainActor @Test func untitledDocumentHasNoSavedViewAndBoundsCoverItsArtboard() {
+        let document = DesignDocument.untitled(settings: UserDefaults(suiteName: "OpeningViewTests")!)
+        #expect(document.viewState.viewport == nil)
+        #expect(document.currentPage.contentBounds == document.currentPage.frames.first?.canvasFrame)
     }
 }

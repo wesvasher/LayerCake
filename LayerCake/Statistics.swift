@@ -20,7 +20,6 @@ struct PageStatistics: Equatable {
     var layersInFrames: Int { layers - looseLayers }
 
     init(page: Page) {
-        var boxes: [CGRect] = []
         for board in page.artboards {
             layers += board.layers.count
             groups += board.groups.count
@@ -29,19 +28,14 @@ struct PageStatistics: Equatable {
             for layer in board.layers { kinds[layer.kind, default: 0] += 1 }
             if board.isCanvas {
                 looseLayers += board.layers.count
-                // The canvas board sits at the canvas's origin.
-                if let content = board.contentBounds { boxes.append(content) }
             } else {
                 frames += 1
-                boxes.append(board.canvasFrame)
                 if board.layers.count > (busiestFrame?.layers ?? 0) {
                     busiestFrame = (board.name, board.layers.count)
                 }
             }
         }
-        if let first = boxes.first {
-            extent = boxes.dropFirst().reduce(first) { $0.union($1) }.size
-        }
+        extent = page.contentBounds?.size
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -84,10 +78,10 @@ struct CanvasStatisticsSections: View {
         let file = FileStatistics(pages: document.pages, images: document.images)
         InspectorSection("This Canvas") {
             StatisticRows {
-                StatisticRow("Frames", page.frames)
+                StatisticRow("Artboards", page.frames)
                 StatisticRow("Layers", page.layers)
                 if page.layers > 0 {
-                    StatisticRow("In frames", page.layersInFrames, indent: true)
+                    StatisticRow("In artboards", page.layersInFrames, indent: true)
                     StatisticRow("Loose on canvas", page.looseLayers, indent: true)
                 }
                 ForEach(Layer.Kind.allCases.filter { page.kinds[$0] != nil }, id: \.self) { kind in
@@ -101,14 +95,14 @@ struct CanvasStatisticsSections: View {
                 }
                 if let extent = page.extent {
                     StatisticRow("Content size", value: "\(Int(extent.width.rounded())) × \(Int(extent.height.rounded()))")
-                        .help("The box around every frame and everything loose on the canvas, in points")
+                        .help("The box around every artboard and everything loose on the canvas, in points")
                 }
             }
         }
         InspectorSection("This File") {
             StatisticRows {
                 StatisticRow("Canvases", file.pages)
-                StatisticRow("Frames", file.frames)
+                StatisticRow("Artboards", file.frames)
                 StatisticRow("Layers", file.layers)
                 StatisticRow("Images", file.images)
                 if file.imageBytes > 0 {

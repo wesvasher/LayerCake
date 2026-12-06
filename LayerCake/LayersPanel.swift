@@ -101,7 +101,7 @@ struct LayersPanel: View {
     /// choosing one selects it, shows its layers and zooms the canvas to it.
     private func frameMenu(_ frameName: String, isCanvas: Bool) -> some View {
         Menu {
-            Picker("Frame", selection: Binding(
+            Picker("Artboard", selection: Binding(
                 get: { document.focusedArtboardID },
                 // Picking a frame also zooms the canvas to it.
                 // Nil is the canvas before anything is loose on it: nothing to zoom to.
@@ -128,7 +128,7 @@ struct LayersPanel: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Show another frame's layers")
+        .help("Show another artboard's layers")
     }
 
     /// The symbol for a frame, like Figma's.
@@ -213,7 +213,7 @@ struct LayersPanel: View {
         }
         .overlay {
             if artboard == nil || artboard?.layers.isEmpty == true {
-                Text(document.isCanvasFocused ? "Nothing on the canvas outside frames." : "No layers in this frame.")
+                Text(document.isCanvasFocused ? "Nothing on the canvas outside artboards." : "No layers in this artboard.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding()
