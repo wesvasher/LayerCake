@@ -15,10 +15,10 @@ enum Scrubbing {
     }
 
     /// The value to show and store: whole points, or tenths while precise,
-    /// never below `minimum`.
-    static func value(fromRaw raw: CGFloat, minimum: CGFloat?, precise: Bool = false) -> CGFloat {
+    /// kept between `minimum` and `maximum`.
+    static func value(fromRaw raw: CGFloat, minimum: CGFloat?, maximum: CGFloat? = nil, precise: Bool = false) -> CGFloat {
         let rounded = precise ? (raw * 10).rounded() / 10 : raw.rounded()
-        return max(rounded, minimum ?? -.infinity)
+        return min(max(rounded, minimum ?? -.infinity), maximum ?? .infinity)
     }
 }
 
@@ -30,17 +30,19 @@ extension View {
     func scrubbable(
         value: CGFloat,
         minimum: CGFloat? = nil,
+        maximum: CGFloat? = nil,
         onBegan: @escaping () -> Void,
         onChanged: @escaping (CGFloat) -> Void,
         onEnded: @escaping () -> Void
     ) -> some View {
-        modifier(Scrubbable(value: value, minimum: minimum, onBegan: onBegan, onChanged: onChanged, onEnded: onEnded))
+        modifier(Scrubbable(value: value, minimum: minimum, maximum: maximum, onBegan: onBegan, onChanged: onChanged, onEnded: onEnded))
     }
 }
 
 private struct Scrubbable: ViewModifier {
     let value: CGFloat
     let minimum: CGFloat?
+    let maximum: CGFloat?
     let onBegan: () -> Void
     let onChanged: (CGFloat) -> Void
     let onEnded: () -> Void
@@ -61,8 +63,10 @@ private struct Scrubbable: ViewModifier {
                     // Step from the last position, so pressing or releasing ⇧ mid-scrub doesn't jump.
                     let precise = NSEvent.modifierFlags.contains(.shift)
                     rawValue = Scrubbing.advance(rawValue, deltaX: translation.width - lastTranslation, precise: precise)
+                    // Held at the ends, so dragging back turns around straight away.
+                    rawValue = min(max(rawValue, minimum ?? -.infinity), maximum ?? .infinity)
                     lastTranslation = translation.width
-                    onChanged(Scrubbing.value(fromRaw: rawValue, minimum: minimum, precise: precise))
+                    onChanged(Scrubbing.value(fromRaw: rawValue, minimum: minimum, maximum: maximum, precise: precise))
                 },
                 onDragEnded: onEnded
             )
@@ -81,6 +85,7 @@ struct ScrubbableNumberField: View {
     /// The value, committed on Return or when focus leaves the field.
     @Binding var value: CGFloat
     var minimum: CGFloat? = nil
+    var maximum: CGFloat? = nil
     /// Off when a larger view around the field does the scrubbing.
     var scrubs = true
     var onScrubBegan: () -> Void
@@ -91,7 +96,7 @@ struct ScrubbableNumberField: View {
     var body: some View {
         let field = TextField(label, value: clampedValue, format: .number.precision(.fractionLength(0...2)))
         if scrubs {
-            field.scrubbable(value: value, minimum: minimum, onBegan: onScrubBegan,
+            field.scrubbable(value: value, minimum: minimum, maximum: maximum, onBegan: onScrubBegan,
                              onChanged: onScrubChanged, onEnded: onScrubEnded)
         } else {
             field
@@ -101,7 +106,7 @@ struct ScrubbableNumberField: View {
     private var clampedValue: Binding<Double> {
         Binding(
             get: { Double(value) },
-            set: { value = max(CGFloat($0), minimum ?? -.infinity) }
+            set: { value = min(max(CGFloat($0), minimum ?? -.infinity), maximum ?? .infinity) }
         )
     }
 }

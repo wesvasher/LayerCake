@@ -99,7 +99,9 @@ indirect enum LayerNode: Identifiable, Hashable {
                 imageID: layer.imageID,
                 rotation: layer.rotation,
                 flipX: layer.flipX,
-                flipY: layer.flipY
+                flipY: layer.flipY,
+                opacity: layer.opacity,
+                cornerRadius: layer.cornerRadius
             ))
         case .group(let group, let children):
             .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),

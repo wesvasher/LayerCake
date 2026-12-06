@@ -1551,3 +1551,53 @@ struct PositionTests {
         #expect(layer.rotation == -45 && layer.flipX && !layer.flipY)
     }
 }
+
+@MainActor
+struct AppearanceTests {
+    private let rect = Layer(name: "R", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 200, height: 100), fill: .gray)
+
+    @Test func draggingAHandleInwardRoundsTheCorners() {
+        // The top-left handle dragged 30 in each way: a 30-point radius.
+        #expect(ArtboardView.cornerRadius(for: rect, corner: ResizeHandle(x: -1, y: -1), pointer: CGPoint(x: 30, y: 30)) == 30)
+        // The bottom-right handle works the same way, toward the middle.
+        #expect(ArtboardView.cornerRadius(for: rect, corner: ResizeHandle(x: 1, y: 1), pointer: CGPoint(x: 180, y: 80)) == 20)
+    }
+
+    @Test func radiusStopsAtHalfTheShorterSideAndAtZero() {
+        #expect(ArtboardView.cornerRadius(for: rect, corner: ResizeHandle(x: -1, y: -1), pointer: CGPoint(x: 90, y: 90)) == 50)
+        #expect(ArtboardView.cornerRadius(for: rect, corner: ResizeHandle(x: -1, y: -1), pointer: CGPoint(x: -20, y: -20)) == 0)
+    }
+
+    @Test func aTurnedShapesHandleFollowsItsTurn() {
+        var turned = rect
+        turned.rotation = 180
+        // Turned half a turn, its top-left corner is at the bottom right on screen.
+        #expect(ArtboardView.cornerRadius(for: turned, corner: ResizeHandle(x: -1, y: -1), pointer: CGPoint(x: 170, y: 70)) == 30)
+    }
+
+    @Test func onlyRectanglesAndImagesHaveCorners() {
+        var layer = rect
+        layer.cornerRadius = 80
+        #expect(layer.drawnCornerRadius == 50)
+        layer.kind = .ellipse
+        #expect(!layer.hasCorners && layer.drawnCornerRadius == 0)
+    }
+
+    @Test func opacityAndRadiusSave() throws {
+        let document = DesignDocument(artboards: [Artboard(name: "F", size: CGSize(width: 400, height: 300), layers: [rect])],
+                                      settings: scratchSettings())
+        document.updateLayer(rect.id, actionName: "", undoManager: nil) {
+            $0.opacity = 0.4
+            $0.cornerRadius = 12
+        }
+        let loaded = DesignDocument.untitled(settings: scratchSettings())
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        let layer = try #require(loaded.layer(withID: rect.id))
+        #expect(layer.opacity == 0.4 && layer.cornerRadius == 12)
+    }
+
+    @Test func scrubbedValuesStayInRange() {
+        #expect(Scrubbing.value(fromRaw: 130, minimum: 0, maximum: 100) == 100)
+        #expect(Scrubbing.value(fromRaw: -5, minimum: 0, maximum: 100) == 0)
+    }
+}

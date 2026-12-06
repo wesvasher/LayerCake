@@ -170,6 +170,78 @@ struct SizeSection: View {
     }
 }
 
+/// The inspector's Appearance section for one shape: a button to hide or show it, its
+/// opacity in percent, and for rectangles and images, how round its corners are.
+struct AppearanceSection: View {
+    let document: DesignDocument
+    let layer: Layer
+    @Environment(\.undoManager) private var undoManager
+    @State private var scrubOrigin: Layer?
+
+    var body: some View {
+        Section {
+            HStack(spacing: 8) {
+                layerBox(systemImage: "checkerboard.rectangle", suffix: "%", help: "Opacity",
+                         \.opacity, action: "Change Opacity", minimum: 0, maximum: 100,
+                         toShown: { $0 * 100 }, fromShown: { $0 / 100 })
+                if layer.hasCorners {
+                    layerBox(systemImage: "viewfinder", suffix: nil, help: "Corner radius",
+                             \.cornerRadius, action: "Change Corner Radius", minimum: 0,
+                             maximum: document.layer(withID: layer.id)?.maxCornerRadius)
+                } else {
+                    Color.clear.frame(maxWidth: .infinity, minHeight: 28)
+                }
+            }
+            .padding(.vertical, 4)
+        } header: {
+            HStack {
+                Text("Appearance")
+                Spacer()
+                let hidden = document.layer(withID: layer.id)?.isHidden ?? false
+                Button {
+                    document.setHidden(layer.id, !hidden, undoManager: undoManager)
+                } label: {
+                    Image(systemName: hidden ? "eye.slash" : "eye")
+                }
+                .buttonStyle(.plain)
+                .help(hidden ? "Show" : "Hide")
+            }
+        }
+    }
+
+    /// A box editing one of the layer's numbers, shown as `toShown` of the stored value.
+    private func layerBox(
+        systemImage: String, suffix: String?, help: String,
+        _ keyPath: WritableKeyPath<Layer, CGFloat>, action: String,
+        minimum: CGFloat, maximum: CGFloat? = nil,
+        toShown: @escaping (CGFloat) -> CGFloat = { $0 }, fromShown: @escaping (CGFloat) -> CGFloat = { $0 }
+    ) -> some View {
+        let id = layer.id
+        return NumberBox(
+            label: help, systemImage: systemImage, suffix: suffix,
+            value: Binding(
+                get: { toShown(document.layer(withID: id)?[keyPath: keyPath] ?? 0) },
+                set: { shown in
+                    document.updateLayer(id, actionName: action, undoManager: undoManager) {
+                        $0[keyPath: keyPath] = fromShown(shown)
+                    }
+                }
+            ),
+            minimum: minimum,
+            maximum: maximum,
+            onScrubBegan: { scrubOrigin = document.layer(withID: id) },
+            onScrubChanged: { shown in document.updateLayerLive(id) { $0[keyPath: keyPath] = fromShown(shown) } },
+            onScrubEnded: {
+                if let start = scrubOrigin {
+                    document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
+                }
+                scrubOrigin = nil
+            }
+        )
+        .help(help)
+    }
+}
+
 /// A rounded box holding a label and a number you can type, or change by dragging
 /// sideways anywhere on the box with the middle button (⇧ for slow, precise changes).
 struct NumberBox: View {
@@ -178,6 +250,7 @@ struct NumberBox: View {
     var suffix: String? = nil
     @Binding var value: CGFloat
     var minimum: CGFloat? = nil
+    var maximum: CGFloat? = nil
     var onScrubBegan: () -> Void
     var onScrubChanged: (CGFloat) -> Void
     var onScrubEnded: () -> Void
@@ -190,7 +263,7 @@ struct NumberBox: View {
                 Text(label).foregroundStyle(.secondary)
             }
             ScrubbableNumberField(
-                label: label, value: $value, minimum: minimum, scrubs: false,
+                label: label, value: $value, minimum: minimum, maximum: maximum, scrubs: false,
                 onScrubBegan: onScrubBegan, onScrubChanged: onScrubChanged, onScrubEnded: onScrubEnded
             )
             .textFieldStyle(.plain)
@@ -205,7 +278,7 @@ struct NumberBox: View {
         .inspectorBox()
         // The whole box scrubs, label included, not just the number.
         .contentShape(Rectangle())
-        .scrubbable(value: value, minimum: minimum, onBegan: onScrubBegan,
+        .scrubbable(value: value, minimum: minimum, maximum: maximum, onBegan: onScrubBegan,
                     onChanged: onScrubChanged, onEnded: onScrubEnded)
     }
 }

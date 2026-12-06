@@ -389,6 +389,8 @@ struct ArtboardView: View {
     @State private var dragOrigin: Layer?
     /// The shape as it was when the current turn began.
     @State private var rotateOrigin: Layer?
+    /// The shape as it was when the current corner radius drag began.
+    @State private var radiusOrigin: Layer?
     /// The handle being dragged in the current resize.
     @State private var activeHandle: ResizeHandle?
     /// The shape the current move started on.
@@ -441,6 +443,10 @@ struct ArtboardView: View {
             if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
                !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
                 rotateHandles(for: selected)
+                // Too small on screen and they'd crowd the resize handles.
+                if selected.hasCorners, min(selected.frame.width, selected.frame.height) * zoom >= 40 {
+                    radiusHandles(for: selected)
+                }
                 resizeHandles(for: selected)
             }
             DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
@@ -582,6 +588,53 @@ struct ArtboardView: View {
                 .position(outside.rotated(by: layer.rotation, around: layer.frame.center))
                 .gesture(rotateGesture(for: layer))
         }
+    }
+
+    /// Small round handles just inside each corner of a selected rectangle or image, like
+    /// Figma's. Dragging one toward the middle rounds all four corners; each handle sits
+    /// where the curve starts, and never closer to its corner than a few points.
+    private func radiusHandles(for layer: Layer) -> some View {
+        let corners = ResizeHandle.allCases.filter(\.isCorner)
+        let inset = max(layer.drawnCornerRadius, 12 / zoom)
+        return ForEach(corners, id: \.self) { corner in
+            let point = corner.point(on: layer.frame)
+            let inside = CGPoint(x: point.x - CGFloat(corner.x) * inset, y: point.y - CGFloat(corner.y) * inset)
+            Circle()
+                .fill(.white)
+                .stroke(Color.accentColor, lineWidth: 1 / zoom)
+                .frame(width: 8 / zoom, height: 8 / zoom)
+                // A slightly larger hit area than the visible circle.
+                .padding(3 / zoom)
+                .contentShape(Circle())
+                .position(inside.rotated(by: layer.rotation, around: layer.frame.center))
+                .gesture(radiusGesture(for: layer, corner: corner))
+        }
+    }
+
+    private func radiusGesture(for layer: Layer, corner: ResizeHandle) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                if radiusOrigin?.id != layer.id { radiusOrigin = layer }
+                guard let start = radiusOrigin else { return }
+                let radius = Self.cornerRadius(for: start, corner: corner, pointer: value.location)
+                document.updateLayerLive(start.id) { $0.cornerRadius = radius }
+            }
+            .onEnded { _ in
+                if let start = radiusOrigin {
+                    document.commitLiveEdit(from: start, actionName: "Change Corner Radius", undoManager: undoManager)
+                }
+                radiusOrigin = nil
+            }
+    }
+
+    /// The corner radius for a pointer at `pointer` dragging `corner`'s handle: how far in
+    /// from that corner it is, along the line to the middle, in whole points from zero to
+    /// half the shape's shorter side.
+    static func cornerRadius(for layer: Layer, corner: ResizeHandle, pointer: CGPoint) -> CGFloat {
+        let local = pointer.rotated(by: -layer.rotation, around: layer.frame.center)
+        let point = corner.point(on: layer.frame)
+        let inward = ((local.x - point.x) * CGFloat(-corner.x) + (local.y - point.y) * CGFloat(-corner.y)) / 2
+        return min(max(inward.rounded(), 0), layer.maxCornerRadius)
     }
 
     private func rotateGesture(for layer: Layer) -> some Gesture {
@@ -728,12 +781,18 @@ struct ArtboardView: View {
 
     @ViewBuilder
     private func shape(for layer: Layer) -> some View {
-        switch layer.kind {
-        case .rectangle, .line: Rectangle().fill(layer.fill)
-        case .ellipse: Ellipse().fill(layer.fill)
-        case .arrow: ArrowShape().fill(layer.fill)
-        case .image: ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] })
+        Group {
+            switch layer.kind {
+            case .rectangle: RoundedRectangle(cornerRadius: layer.drawnCornerRadius).fill(layer.fill)
+            case .line: Rectangle().fill(layer.fill)
+            case .ellipse: Ellipse().fill(layer.fill)
+            case .arrow: ArrowShape().fill(layer.fill)
+            case .image:
+                ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] })
+                    .clipShape(RoundedRectangle(cornerRadius: layer.drawnCornerRadius))
+            }
         }
+        .opacity(layer.opacity)
     }
 }
 
@@ -838,6 +897,7 @@ struct InspectorView: View {
                 layerSettings(layer)
                 PositionSection(document: document, items: [layer.id])
                 SizeSection(document: document, layer: layer)
+                AppearanceSection(document: document, layer: layer)
             } else if let group = document.selectedGroupID.flatMap(document.group(withID:)) {
                 Section("Group") {
                     TextField("Name", text: Binding(

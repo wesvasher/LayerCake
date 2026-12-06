@@ -95,7 +95,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius
     }
 
     init(from decoder: Decoder) throws {
@@ -112,7 +112,9 @@ extension Layer: Codable {
             imageID: try c.decodeIfPresent(UUID.self, forKey: .imageID),
             rotation: try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0,
             flipX: try c.decodeIfPresent(Bool.self, forKey: .flipX) ?? false,
-            flipY: try c.decodeIfPresent(Bool.self, forKey: .flipY) ?? false
+            flipY: try c.decodeIfPresent(Bool.self, forKey: .flipY) ?? false,
+            opacity: try c.decodeIfPresent(CGFloat.self, forKey: .opacity) ?? 1,
+            cornerRadius: try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? 0
         )
     }
 
@@ -131,6 +133,8 @@ extension Layer: Codable {
         if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
         if flipX { try c.encode(flipX, forKey: .flipX) }
         if flipY { try c.encode(flipY, forKey: .flipY) }
+        if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
+        if cornerRadius != 0 { try c.encode(cornerRadius, forKey: .cornerRadius) }
     }
 }
 

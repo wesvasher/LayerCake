@@ -69,6 +69,19 @@ struct Layer: Identifiable, Hashable {
     /// Mirrored left to right, or top to bottom, inside its box, before it's turned.
     var flipX = false
     var flipY = false
+    /// How see-through it is, from 0 (invisible) to 1 (solid).
+    var opacity: CGFloat = 1
+    /// How round its corners are, in points. Only rectangles and images have corners.
+    var cornerRadius: CGFloat = 0
+
+    /// Whether it has corners to round.
+    var hasCorners: Bool { kind == .rectangle || kind == .image }
+
+    /// The largest radius its corners can take: half its shorter side.
+    var maxCornerRadius: CGFloat { max(min(frame.width, frame.height) / 2, 0) }
+
+    /// The radius it's drawn with: the one set, but no more than half its shorter side.
+    var drawnCornerRadius: CGFloat { hasCorners ? min(max(cornerRadius, 0), maxCornerRadius) : 0 }
 
     /// Where this layer appears: its box turned by `rotation` around its middle.
     var corners: [CGPoint] {
