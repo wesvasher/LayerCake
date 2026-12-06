@@ -1441,7 +1441,7 @@ struct ToolPicker: View {
             Label("Move (V)", systemImage: "cursorarrow").tag(CanvasTool.move)
             Label("Zoom (Z)", systemImage: "plus.magnifyingglass").tag(CanvasTool.zoom)
             Label("Hand (H)", systemImage: "hand.raised").tag(CanvasTool.hand)
-            Label("Pen (P)", systemImage: "pencil.tip").tag(CanvasTool.pen)
+            Label { Text("Pen (P)") } icon: { Image(nsImage: PenNib.toolbarIcon) }.tag(CanvasTool.pen)
         }
         .pickerStyle(.segmented)
         .labelStyle(.iconOnly)

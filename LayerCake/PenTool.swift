@@ -89,7 +89,7 @@ struct PenDrawingLayer: View {
     var body: some View {
         Color.clear
             .contentShape(Rectangle())
-            .pointerStyle(.image(Image(systemName: "pencil.tip"), hotSpot: .bottomLeading))
+            .pointerStyle(.image(Image(nsImage: PenNib.cursor), hotSpot: PenNib.cursorHotSpot))
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let location): hover = location
@@ -173,29 +173,85 @@ struct PenDrawingLayer: View {
             }
             ForEach(nodes.indices, id: \.self) { i in
                 let isFirstTarget = i == 0 && (hoverClosing || closing)
-                Rectangle()
-                    .fill(i == nodes.count - 1 || isFirstTarget ? Color.accentColor : .white)
-                    .stroke(Color.accentColor, lineWidth: 1)
-                    .frame(width: isFirstTarget ? 9 : 7, height: isFirstTarget ? 9 : 7)
+                VectorMarker.point(selected: i == nodes.count - 1 || isFirstTarget, unit: 1)
                     .position(nodes[i].point)
             }
         }
     }
 
-    /// A point's handles: a line out to a small circle on each side that has one.
+    /// A point's handles: a line out to a small diamond on each side that has one.
     @ViewBuilder
     private func handleLines(_ node: VectorNode) -> some View {
         ForEach([node.handleIn, node.handleOut].compactMap { $0 }, id: \.self) { handle in
-            Path { path in
-                path.move(to: node.point)
-                path.addLine(to: handle)
-            }
-            .stroke(Color.accentColor, lineWidth: 1)
-            Circle()
-                .fill(.white)
-                .stroke(Color.accentColor, lineWidth: 1)
-                .frame(width: 7, height: 7)
+            VectorMarker.handleLine(from: node.point, to: handle, unit: 1)
+            VectorMarker.handle(unit: 1)
                 .position(handle)
         }
+    }
+}
+
+/// The pen tool's picture: a fountain pen's nib, tip down and to the left, with its
+/// breather hole and slit, drawn rather than taken from SF Symbols, which has none.
+enum PenNib {
+    /// The nib's outline, `size` points square, tip towards the bottom left.
+    static func path(size: CGFloat) -> (outline: NSBezierPath, details: NSBezierPath, tip: CGPoint) {
+        // Drawn upright around (0, 0) in a box 16 tall, tip down, then turned 45°.
+        let outline = NSBezierPath()
+        outline.move(to: CGPoint(x: -3.6, y: -4.2))
+        outline.line(to: CGPoint(x: 3.6, y: -4.2))
+        outline.curve(to: CGPoint(x: 0, y: 7.2), controlPoint1: CGPoint(x: 5.2, y: 0.4), controlPoint2: CGPoint(x: 2.4, y: 3.6))
+        outline.curve(to: CGPoint(x: -3.6, y: -4.2), controlPoint1: CGPoint(x: -2.4, y: 3.6), controlPoint2: CGPoint(x: -5.2, y: 0.4))
+        outline.close()
+        // The collar the nib sits in.
+        let details = NSBezierPath()
+        details.move(to: CGPoint(x: -3.2, y: -6.6))
+        details.line(to: CGPoint(x: 3.2, y: -6.6))
+        // The breather hole and the slit down to the tip.
+        details.appendOval(in: CGRect(x: -1.1, y: -0.2, width: 2.2, height: 2.2))
+        details.move(to: CGPoint(x: 0, y: 2))
+        details.line(to: CGPoint(x: 0, y: 7.2))
+
+        var transform = AffineTransform(translationByX: size / 2, byY: size / 2)
+        transform.scale(size / 16)
+        transform.rotate(byDegrees: 45)
+        outline.transform(using: transform)
+        details.transform(using: transform)
+        return (outline, details, transform.transform(CGPoint(x: 0, y: 7.2)))
+    }
+
+    private static func image(size: CGFloat, lineWidth: CGFloat, halo: Bool, template: Bool) -> NSImage {
+        let image = NSImage(size: CGSize(width: size, height: size), flipped: true) { _ in
+            let (outline, details, _) = path(size: size)
+            for p in [outline, details] {
+                p.lineCapStyle = .round
+                p.lineJoinStyle = .round
+            }
+            if halo {
+                // A white edge, so the pointer shows on dark canvases too.
+                NSColor.white.setStroke()
+                outline.lineWidth = lineWidth + 2.5
+                outline.stroke()
+                details.lineWidth = lineWidth + 2.5
+                details.stroke()
+                NSColor.white.setFill()
+                outline.fill()
+            }
+            NSColor.black.setStroke()
+            outline.lineWidth = lineWidth
+            outline.stroke()
+            details.lineWidth = lineWidth
+            details.stroke()
+            return true
+        }
+        image.isTemplate = template
+        return image
+    }
+
+    static let toolbarIcon = image(size: 16, lineWidth: 1.3, halo: false, template: true)
+    static let cursor = image(size: 22, lineWidth: 1.3, halo: true, template: false)
+    /// The nib's tip, where the point goes down.
+    static var cursorHotSpot: UnitPoint {
+        let tip = path(size: 22).tip
+        return UnitPoint(x: tip.x / 22, y: tip.y / 22)
     }
 }

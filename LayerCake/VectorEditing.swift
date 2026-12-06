@@ -73,39 +73,27 @@ struct VectorEditOverlay: View {
         document.selectedVectorNodes = [ref]
     }
 
-    /// A point's square: white, or filled blue when selected.
+    /// A point's circle: white, or filled blue when selected.
     private func anchor(_ node: VectorNode, ref: VectorNodeRef, isSelected: Bool, scale: CGSize) -> some View {
-        let size = 7 / zoom
-        return Rectangle()
-            .fill(isSelected ? Color.accentColor : .white)
-            .stroke(Color.accentColor, lineWidth: 1 / zoom)
-            .frame(width: size, height: size)
-            // A bigger target than the square itself.
+        VectorMarker.point(selected: isSelected, unit: 1 / zoom)
+            // A bigger target than the circle itself.
             .padding(4 / zoom)
             .contentShape(Rectangle())
             .position(scaled(node.point, scale))
             .gesture(anchorDrag(ref, scale: scale))
     }
 
-    /// A selected point's handles: a line out to a small circle on each side that has one.
+    /// A selected point's handles: a line out to a small diamond on each side that has one.
     @ViewBuilder
     private func handles(_ node: VectorNode, ref: VectorNodeRef, scale: CGSize) -> some View {
         let anchor = scaled(node.point, scale)
         ForEach([HandleSide.in, .out], id: \.self) { side in
             if let handle = side == .in ? node.handleIn : node.handleOut {
                 let end = scaled(handle, scale)
-                Path { path in
-                    path.move(to: anchor)
-                    path.addLine(to: end)
-                }
-                .stroke(Color.accentColor, lineWidth: 1 / zoom)
-                .allowsHitTesting(false)
-                Circle()
-                    .fill(.white)
-                    .stroke(Color.accentColor, lineWidth: 1 / zoom)
-                    .frame(width: 7 / zoom, height: 7 / zoom)
-                    .padding(4 / zoom)
-                    .contentShape(Circle())
+                VectorMarker.handleLine(from: anchor, to: end, unit: 1 / zoom)
+                VectorMarker.handle(unit: 1 / zoom)
+                    .padding(5 / zoom)
+                    .contentShape(Rectangle())
                     .position(end)
                     .gesture(handleDrag(ref, side: side, scale: scale))
             }
@@ -271,5 +259,42 @@ struct VectorSection: View {
                 }
             }
         )
+    }
+}
+
+/// How points and handles look while a vector is drawn or edited, as in Sketch: a point
+/// is a small white circle ringed in blue, or a bigger blue one ringed in white when
+/// selected, and a handle is a small white diamond at the end of a thin gray line.
+/// `unit` is one screen point in the space it's drawn in: 1 / zoom inside the canvas.
+enum VectorMarker {
+    static let handleLineColor = Color(white: 0.55)
+
+    static func point(selected: Bool, unit: CGFloat) -> some View {
+        let size = (selected ? 9 : 7) * unit
+        return Circle()
+            .fill(selected ? Color.accentColor : .white)
+            .stroke(selected ? Color.white : Color.accentColor, lineWidth: (selected ? 2 : 1.25) * unit)
+            .overlay {
+                if selected { Circle().stroke(Color.accentColor, lineWidth: 0.75 * unit).padding(-1 * unit) }
+            }
+            .frame(width: size, height: size)
+            .shadow(color: .black.opacity(0.25), radius: 0.5 * unit)
+    }
+
+    static func handle(unit: CGFloat) -> some View {
+        Rectangle()
+            .fill(.white)
+            .stroke(Color.accentColor, lineWidth: 1 * unit)
+            .frame(width: 4.5 * unit, height: 4.5 * unit)
+            .rotationEffect(.degrees(45))
+    }
+
+    static func handleLine(from anchor: CGPoint, to handle: CGPoint, unit: CGFloat) -> some View {
+        Path { path in
+            path.move(to: anchor)
+            path.addLine(to: handle)
+        }
+        .stroke(handleLineColor, lineWidth: 1 * unit)
+        .allowsHitTesting(false)
     }
 }
