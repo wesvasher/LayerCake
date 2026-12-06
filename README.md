@@ -2,13 +2,21 @@
 
 A native macOS app for designing vector artboards, in the spirit of Figma and Sketch.
 
-## Requirements
+## Download
+
+Get the latest disk image from [Releases](https://github.com/wesvasher/LayerCake/releases/latest). Open it and drag LayerCake into Applications. LayerCake needs macOS 27 on an Apple silicon Mac.
+
+LayerCake isn't notarized by Apple, so the first time you open it, macOS says it can't verify the app. Click Done, open System Settings → Privacy & Security, scroll down, and click Open Anyway next to the message about LayerCake. You only need to do this once.
+
+## Building
+
+### Requirements
 
 - macOS 27
 - Xcode 27
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
-## Getting started
+### Getting started
 
 The Xcode project is generated from `project.yml`, so it isn't checked in.
 
@@ -18,6 +26,8 @@ open LayerCake.xcodeproj
 ```
 
 Run `xcodegen generate` again after adding or removing files, or after editing `project.yml`.
+
+To build the disk image for a release, run `scripts/make-dmg.sh`. It writes `build/LayerCake-<version>.dmg`, taking the version from `MARKETING_VERSION` in `project.yml`.
 
 ## License
 
