@@ -81,6 +81,8 @@ struct CanvasNavigator: View {
     let images: [UUID: ImageAsset]
     /// Where the canvas is looking, shared with the canvas.
     let camera: CanvasCamera
+    /// Zooms the canvas to fit everything on the page.
+    let zoomToFit: () -> Void
     /// The canvas view's size, for the part of the canvas it shows.
     let canvasSize: CGSize
 
@@ -124,7 +126,7 @@ struct CanvasNavigator: View {
         VStack(spacing: 0) {
             map
             Divider()
-            NavigatorZoomBar(camera: camera)
+            NavigatorZoomBar(camera: camera, canFit: page.contentBounds != nil, zoomToFit: zoomToFit)
                 .padding(.horizontal, InspectorMetrics.trailingMargin)
                 .padding(.vertical, 6)
         }
@@ -299,10 +301,13 @@ struct ArtboardPreview: View {
 }
 
 /// The navigator's zoom controls, small and in the Design panel's style: zoom out, the
-/// zoom as a percentage and zoom in in one box, and 1:1 for 100% in another. Each button
-/// is off once it has nothing left to do.
+/// zoom as a percentage and zoom in in one box, a button to fit everything on the page,
+/// and 1:1 for 100%. Each button is off once it has nothing left to do.
 struct NavigatorZoomBar: View {
     let camera: CanvasCamera
+    /// Whether there's anything on the page to fit.
+    var canFit = true
+    let zoomToFit: () -> Void
 
     static let height: CGFloat = 22
 
@@ -324,6 +329,12 @@ struct NavigatorZoomBar: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+            }
+            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+            ZoomBarButton(title: "Zoom to Fit", help: "Zoom to Fit All (⇧1)", isEnabled: canFit, width: 26) {
+                zoomToFit()
+            } label: {
+                Image(systemName: "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left")
             }
             .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
             ZoomBarButton(title: "Actual Size", help: "Actual Size, 100% (⌘0)", isEnabled: abs(zoom - 1) >= 0.0001, width: 36) {

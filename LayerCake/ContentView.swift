@@ -157,6 +157,11 @@ struct DocumentWindow: View {
             document.beginEditingVector(layer.id)
             return true
         }
+        // ⇧1 fits everything on the page in the window, as in Figma.
+        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .shift, event.keyCode == 18 {
+            document.zoomToFitPage()
+            return true
+        }
         guard event.hasNoModifiers else { return false }
         // While drawing with the pen: Return or Escape finishes the path (putting the pen
         // down keeps it), and Delete takes back the last point.
@@ -397,7 +402,7 @@ struct CanvasView: View {
                     LayersPanel(document: document, isCollapsed: $layersCollapsed)
                     if !layersCollapsed {
                         CanvasNavigator(page: document.currentPage, images: document.images,
-                                        camera: camera, canvasSize: canvasSize)
+                                        camera: camera, zoomToFit: document.zoomToFitPage, canvasSize: canvasSize)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }

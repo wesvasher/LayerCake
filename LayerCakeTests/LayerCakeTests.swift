@@ -2595,3 +2595,16 @@ struct DrawShapeToolTests {
         #expect(CanvasTool.frame.shapeKind == nil)
     }
 }
+
+@MainActor
+struct ZoomToFitPageTests {
+    @Test func asksToFitEverythingOnThePage() throws {
+        let document = DesignDocument()
+        document.addShape(.rectangle, in: CGRect(x: -500, y: -400, width: 50, height: 50),
+                          startingAt: CGPoint(x: -500, y: -400), undoManager: nil)
+        document.zoomToFitPage()
+        let request = try #require(document.canvasZoom)
+        #expect(request.rect == document.currentPage.contentBounds)
+        #expect(request.rect.minX == -500 && request.rect.minY == -400)
+    }
+}

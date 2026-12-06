@@ -414,6 +414,12 @@ final class DesignDocument {
         if let rect { canvasZoom = CanvasZoom(rect: rect) }
     }
 
+    /// Asks the canvas to zoom to fit everything on the current page: every artboard and
+    /// every shape loose on the canvas. Does nothing on an empty page.
+    func zoomToFitPage() {
+        if let rect = currentPage.contentBounds { canvasZoom = CanvasZoom(rect: rect) }
+    }
+
     /// Asks the canvas to zoom to fit a shape or group, as it looks, turned or not.
     func zoom(toItem item: UUID) {
         guard let (p, a) = locate(item: item) else { return }
