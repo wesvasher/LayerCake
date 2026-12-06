@@ -2379,3 +2379,81 @@ extension DesignDocument {
         #expect(document.editingVectorID == nil)
     }
 }
+
+@MainActor
+struct PenToolTests {
+    private func node(_ x: CGFloat, _ y: CGFloat) -> VectorNode { VectorNode(point: CGPoint(x: x, y: y)) }
+
+    @Test func dragMirrorsHandles() {
+        var draft = PenDraft(nodes: [node(10, 10)])
+        draft.pullHandles(at: 0, to: CGPoint(x: 30, y: 20))
+        #expect(draft.nodes[0].handleOut == CGPoint(x: 30, y: 20))
+        #expect(draft.nodes[0].handleIn == CGPoint(x: -10, y: 0))
+        #expect(draft.nodes[0].isSmooth)
+    }
+
+    @Test func clickingFirstPointCloses() {
+        let draft = PenDraft(nodes: [node(0, 0), node(100, 0)])
+        #expect(draft.closes(at: CGPoint(x: 3, y: 2), zoom: 1))
+        #expect(!draft.closes(at: CGPoint(x: 10, y: 0), zoom: 1))
+        // Zoomed in, the same canvas distance is further on screen.
+        #expect(!draft.closes(at: CGPoint(x: 3, y: 2), zoom: 4))
+        // One point can't close into a shape.
+        #expect(!PenDraft(nodes: [node(0, 0)]).closes(at: .zero, zoom: 1))
+    }
+
+    @Test func shiftKeepsTo45Degrees() {
+        let p = PenDraft.constrained(CGPoint(x: 100, y: 8), from: .zero)
+        #expect(abs(p.y) < 0.0001)
+        #expect(abs(p.x - 100) < 0.0001)
+        let d = PenDraft.constrained(CGPoint(x: 50, y: 46), from: .zero)
+        #expect(abs(d.x - d.y) < 0.0001)
+    }
+
+    @Test func pathBecomesVectorLayerOnArtboard() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let board = try #require(document.artboards.first { !$0.isCanvas })
+        let start = CGPoint(x: board.origin.x + 20, y: board.origin.y + 30)
+        let path = VectorSubpath(nodes: [
+            VectorNode(point: start),
+            VectorNode(point: CGPoint(x: start.x + 50, y: start.y + 40)),
+            VectorNode(point: CGPoint(x: start.x + 100, y: start.y)),
+        ], isClosed: true)
+        let count = board.layers.count
+
+        undo.beginUndoGrouping()
+        let id = try #require(document.addPenPath(path, undoManager: undo))
+        undo.endUndoGrouping()
+
+        let layer = try #require(document.layer(withID: id))
+        #expect(layer.kind == .vector)
+        #expect(layer.frame == CGRect(x: 20, y: 30, width: 100, height: 40))
+        #expect(layer.vector?.size == CGSize(width: 100, height: 40))
+        #expect(layer.vector?.shapes.first?.subpaths.first?.nodes.first?.point == .zero)
+        #expect(layer.vector?.shapes.first?.fill != nil)
+        #expect(document.selectedLayerID == id)
+        #expect(undo.undoActionName == "Add Vector")
+
+        undo.undo()
+        #expect(document.artboards.first { $0.id == board.id }?.layers.count == count)
+    }
+
+    @Test func openPathIsAStrokedLine() throws {
+        let document = DesignDocument()
+        let path = VectorSubpath(nodes: [node(-500, -500), node(-400, -500)])
+        let id = try #require(document.addPenPath(path, undoManager: nil))
+        let layer = try #require(document.layer(withID: id))
+        #expect(layer.vector?.shapes.first?.fill == nil)
+        #expect(layer.vector?.shapes.first?.stroke == .black)
+        // A flat line still gets a point of height.
+        #expect(layer.frame.height == 1)
+        #expect(layer.frame.width == 100)
+    }
+
+    @Test func singlePointAddsNothing() {
+        let document = DesignDocument()
+        #expect(document.addPenPath(VectorSubpath(nodes: [node(0, 0)]), undoManager: nil) == nil)
+    }
+}

@@ -39,6 +39,8 @@ struct DocumentWindow: View {
     }
     /// What dragging on the canvas does.
     @State private var tool = CanvasTool.move
+    /// The path being drawn with the pen tool.
+    @State private var penDraft = PenDraft()
     /// Where the canvas is looking, shared with the toolbar's zoom controls.
     @State private var camera: CanvasCamera
     /// The middles of the window and the canvas, to centre the tool picker on the window.
@@ -58,7 +60,7 @@ struct DocumentWindow: View {
                     document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.sidebarWidth = width }
                 }
         } detail: {
-            CanvasView(document: document, tool: $tool, camera: camera,
+            CanvasView(document: document, tool: $tool, penDraft: $penDraft, camera: camera,
                        layersCollapsed: $layersCollapsed, designCollapsed: $designCollapsed)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { canvasMidX = $0 }
                 .toolbar {
@@ -149,7 +151,7 @@ struct DocumentWindow: View {
         )
     }
 
-    /// V picks the move tool and H the hand. F switches to drawing a frame, and Z to the
+    /// V picks the move tool, H the hand and P the pen. F switches to drawing a frame, and Z to the
     /// zoom tool; pressing either again goes back to moving. Escape puts any tool down,
     /// or else steps out of the selection: to the shape's group, then the next group up,
     /// then the frame, then nothing.
@@ -160,6 +162,18 @@ struct DocumentWindow: View {
             return true
         }
         guard event.hasNoModifiers else { return false }
+        // While drawing with the pen: Return or Escape finishes the path (putting the pen
+        // down keeps it), and Delete takes back the last point.
+        if tool == .pen, !penDraft.nodes.isEmpty {
+            if event.keyCode == NSEvent.escapeKeyCode || Self.isReturnKey(event) {
+                tool = .move
+                return true
+            }
+            if event.keyCode == 51 || event.keyCode == 117 {
+                penDraft.nodes.removeLast()
+                return true
+            }
+        }
         if event.keyCode == NSEvent.escapeKeyCode {
             if tool != .move {
                 tool = .move
@@ -173,6 +187,7 @@ struct DocumentWindow: View {
         case "h": tool = .hand
         case "f": tool = tool == .frame ? .move : .frame
         case "z": tool = tool == .zoom ? .move : .zoom
+        case "p": tool = .pen
         default: return false
         }
         return true
@@ -229,6 +244,8 @@ struct CanvasView: View {
     @Bindable var document: DesignDocument
     /// What dragging on the canvas does.
     @Binding var tool: CanvasTool
+    /// The path being drawn with the pen tool.
+    @Binding var penDraft: PenDraft
 
     /// Where the canvas is scrolled and zoomed, shared with the toolbar.
     let camera: CanvasCamera
@@ -264,6 +281,13 @@ struct CanvasView: View {
     private static let space = "canvas"
 
 
+    /// Turns the pen's path into a vector layer, then goes back to the move tool with it selected.
+    private func finishPen(_ path: VectorSubpath) {
+        penDraft = PenDraft()
+        document.addPenPath(path, undoManager: undoManager)
+        tool = .move
+    }
+
     /// Room left around a frame zoomed to, enough for its name above it.
     static let frameZoomMargin: CGFloat = 40
     /// How long a new window keeps centring its artboards while its size settles.
@@ -284,10 +308,11 @@ struct CanvasView: View {
         return CGRect(x: left, y: 0, width: right - left, height: canvas.height)
     }
 
-    init(document: DesignDocument, tool: Binding<CanvasTool>, camera: CanvasCamera,
+    init(document: DesignDocument, tool: Binding<CanvasTool>, penDraft: Binding<PenDraft>, camera: CanvasCamera,
          layersCollapsed: Binding<Bool>, designCollapsed: Binding<Bool>) {
         _document = Bindable(document)
         _tool = tool
+        _penDraft = penDraft
         self.camera = camera
         _layersCollapsed = layersCollapsed
         _designCollapsed = designCollapsed
@@ -316,6 +341,18 @@ struct CanvasView: View {
                         tool = .move
                     }
                 }
+            }
+            // With the pen tool, clicks and drags drop points for a new vector shape.
+            .overlay {
+                if tool == .pen {
+                    PenDrawingLayer(viewport: viewport, draft: $penDraft) { path in
+                        finishPen(path)
+                    }
+                }
+            }
+            // Putting the pen down keeps whatever was drawn.
+            .onChange(of: tool) { _, newTool in
+                if newTool != .pen, !penDraft.nodes.isEmpty { finishPen(penDraft.subpath(closed: false)) }
             }
             // With the zoom tool, a dragged rectangle fills the view; a click zooms in.
             // Either way it goes back to the move tool, like the frame tool.
@@ -1390,9 +1427,11 @@ enum CanvasTool {
     case zoom
     /// Drag to pan the canvas (H).
     case hand
+    /// Click and drag to draw a vector shape point by point (P).
+    case pen
 }
 
-/// The toolbar's tool switcher: move, zoom and hand, as one segmented control.
+/// The toolbar's tool switcher: move, zoom, hand and pen, as one segmented control.
 /// None is lit while the frame tool is on.
 struct ToolPicker: View {
     @Binding var tool: CanvasTool
@@ -1402,11 +1441,12 @@ struct ToolPicker: View {
             Label("Move (V)", systemImage: "cursorarrow").tag(CanvasTool.move)
             Label("Zoom (Z)", systemImage: "plus.magnifyingglass").tag(CanvasTool.zoom)
             Label("Hand (H)", systemImage: "hand.raised").tag(CanvasTool.hand)
+            Label("Pen (P)", systemImage: "pencil.tip").tag(CanvasTool.pen)
         }
         .pickerStyle(.segmented)
         .labelStyle(.iconOnly)
         .fixedSize()
-        .help("Move (V), Zoom (Z), Hand (H)")
+        .help("Move (V), Zoom (Z), Hand (H), Pen (P)")
     }
     /// How far right of the canvas's middle the window's middle is, to centre the picker
     /// on the window. Nothing until both are measured, and never more than half a

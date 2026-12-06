@@ -733,6 +733,34 @@ final class DesignDocument {
         return added
     }
 
+    /// Adds a path drawn with the pen tool as a new vector layer on top of everything and
+    /// selects it: on the topmost artboard under its first point, or loose on the canvas.
+    /// `subpath` is in canvas points. A path of fewer than two points adds nothing.
+    @discardableResult
+    func addPenPath(_ subpath: VectorSubpath, undoManager: UndoManager?) -> Layer.ID? {
+        guard subpath.nodes.count >= 2, let start = subpath.nodes.first?.point else { return nil }
+        var added: Layer.ID?
+        changeStructure(actionName: "Add Vector", undoManager: undoManager) {
+            let a = artboards.lastIndex(where: { !$0.isCanvas && $0.canvasFrame.contains(start) }) ?? canvasBoardIndex()
+            // The canvas board sits at the canvas's origin, so this works for it too.
+            let origin = artboards[a].origin
+            let local = VectorSubpath(nodes: subpath.nodes.map { $0.offset(by: CGSize(width: -origin.x, height: -origin.y)) },
+                                      isClosed: subpath.isClosed)
+            let (graphic, corner) = VectorGraphic.penShape(local)
+            let layer = Layer(
+                name: Self.nextName("Vector", existing: artboards[a].layers.map(\.name)),
+                kind: .vector,
+                frame: CGRect(origin: corner, size: graphic.size),
+                fill: Layer.Kind.vector.defaultFill,
+                vector: graphic
+            )
+            artboards[a].layers.append(layer)
+            selectedLayerID = layer.id
+            added = layer.id
+        }
+        return added
+    }
+
     /// The box around `items` as they appear, turned or not, in their frame's points.
     /// Nil unless they're all on one frame.
     func selectionBounds(_ items: Set<UUID>) -> CGRect? {
