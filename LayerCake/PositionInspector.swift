@@ -350,35 +350,26 @@ struct AppearanceSection: View {
     }
 }
 
-/// The switch for corner smoothing: a squircle and the word "Smooth" in a box that fills
-/// with the accent color when it's on, so whether it's on is plain at a glance.
+/// The switch for corner smoothing: a small switch with "Smooth" beside it, like Sketch's
+/// Clip content switch. Clicking the word flips it too.
 struct SmoothingSwitch: View {
     let isOn: Bool
     let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                SmoothRoundedRectangle(radii: CornerRadii(all: 4), smoothing: isOn ? 1 : 0)
-                    .stroke(lineWidth: 1.3)
-                    .frame(width: 11, height: 11)
-                Text("Smooth")
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(isOn ? Color.white : .primary)
-            .padding(.horizontal, InspectorMetrics.boxPadding)
-            .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
-            .background(isOn ? Color.accentColor : isHovered ? Color.primary.opacity(0.12) : IconButtonGroup.fill,
-                        in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
-            .contentShape(Rectangle())
+        HStack(spacing: 6) {
+            Toggle("Smooth corners", isOn: Binding(get: { isOn }, set: { if $0 != isOn { action() } }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+            Text("Smooth")
+                .lineLimit(1)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: action)
+                .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight, alignment: .leading)
         .help(isOn ? "Turn off corner smoothing" : "Smooth the corners, like iOS icons")
-        .accessibilityLabel("Smooth corners")
-        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 
