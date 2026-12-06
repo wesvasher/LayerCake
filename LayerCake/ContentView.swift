@@ -30,6 +30,9 @@ struct DocumentWindow: View {
     }
     /// What dragging on the canvas does.
     @State private var tool = CanvasTool.move
+    /// The middles of the window and the canvas, to centre the tool picker on the window.
+    @State private var windowMidX: CGFloat = 0
+    @State private var canvasMidX: CGFloat = 0
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
@@ -45,6 +48,7 @@ struct DocumentWindow: View {
                 }
         } detail: {
             CanvasView(document: document, tool: $tool)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { canvasMidX = $0 }
                 .inspector(isPresented: $showInspector) {
                     InspectorView(document: document)
                         .inspectorColumnWidth(min: 220, ideal: initialLayout.inspectorWidth)
@@ -54,6 +58,19 @@ struct DocumentWindow: View {
                         }
                 }
                 .toolbar {
+                    // In the middle of the window's top bar. The toolbar centres it over the
+                    // canvas, so it's padded on one side by twice the difference: padding,
+                    // unlike an offset, also moves where the toolbar takes its clicks.
+                    ToolbarItem(placement: .principal) {
+                        let shift = ToolPicker.shift(windowMidX: windowMidX, canvasMidX: canvasMidX)
+                        // Its own glass, around the picker only rather than the padding.
+                        ToolPicker(tool: $tool)
+                            .padding(3)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .padding(.leading, max(shift * 2, 0))
+                            .padding(.trailing, max(-shift * 2, 0))
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                     // Pinned to the right of the window's top bar.
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
@@ -74,6 +91,7 @@ struct DocumentWindow: View {
                     }
                 }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { windowMidX = $0 }
         // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
@@ -102,8 +120,8 @@ struct DocumentWindow: View {
         )
     }
 
-    /// F switches to drawing a frame, and Z to the zoom tool; pressing either again goes
-    /// back to moving. Escape puts the frame or zoom tool down,
+    /// V picks the move tool and H the hand. F switches to drawing a frame, and Z to the
+    /// zoom tool; pressing either again goes back to moving. Escape puts any tool down,
     /// or else steps out of the selection: to the shape's group, then the next group up,
     /// then the frame, then nothing.
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -116,15 +134,14 @@ struct DocumentWindow: View {
             }
             return true
         }
-        if event.charactersIgnoringModifiers?.lowercased() == "f" {
-            tool = tool == .frame ? .move : .frame
-            return true
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "v": tool = .move
+        case "h": tool = .hand
+        case "f": tool = tool == .frame ? .move : .frame
+        case "z": tool = tool == .zoom ? .move : .zoom
+        default: return false
         }
-        if event.charactersIgnoringModifiers?.lowercased() == "z" {
-            tool = tool == .zoom ? .move : .zoom
-            return true
-        }
-        return false
+        return true
     }
 
     private var anySidebarShown: Bool {
@@ -208,6 +225,12 @@ struct CanvasView: View {
                         withAnimation(.snappy(duration: 0.25)) { viewport = viewport.zoomed(by: zoomOut ? 0.5 : 2, around: point) }
                         tool = .move
                     }
+                }
+            }
+            // With the hand tool, dragging anywhere pans; it stays on until another tool is picked.
+            .overlay {
+                if tool == .hand {
+                    HandToolLayer(viewport: $viewport)
                 }
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
@@ -1107,6 +1130,57 @@ enum CanvasTool {
     case frame
     /// Drag a rectangle to zoom to it, or click to zoom in (Z).
     case zoom
+    /// Drag to pan the canvas (H).
+    case hand
+}
+
+/// The toolbar's tool switcher: move, zoom and hand, as one segmented control.
+/// None is lit while the frame tool is on.
+struct ToolPicker: View {
+    @Binding var tool: CanvasTool
+
+    var body: some View {
+        Picker("Tool", selection: $tool) {
+            Label("Move (V)", systemImage: "cursorarrow").tag(CanvasTool.move)
+            Label("Zoom (Z)", systemImage: "plus.magnifyingglass").tag(CanvasTool.zoom)
+            Label("Hand (H)", systemImage: "hand.raised").tag(CanvasTool.hand)
+        }
+        .pickerStyle(.segmented)
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .help("Move (V), Zoom (Z), Hand (H)")
+    }
+    /// How far right of the canvas's middle the window's middle is, to centre the picker
+    /// on the window. Nothing until both are measured, and never more than half a
+    /// sidebar's widest, so passing sizes while the window opens can't push it into
+    /// the toolbar's overflow menu.
+    static func shift(windowMidX: CGFloat, canvasMidX: CGFloat) -> CGFloat {
+        guard windowMidX > 0, canvasMidX > 0 else { return 0 }
+        return min(max((windowMidX - canvasMidX).rounded(), -maxShift), maxShift)
+    }
+
+    static let maxShift: CGFloat = 300
+}
+
+/// The hand tool, over the whole canvas: dragging anywhere pans the view, with an open
+/// hand that closes while dragging.
+struct HandToolLayer: View {
+    @Binding var viewport: CanvasViewport
+    @State private var panStart: CGSize?
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .pointerStyle(panStart == nil ? .grabIdle : .grabActive)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        if panStart == nil { panStart = viewport.pan }
+                        if let panStart { viewport = viewport.dragged(from: panStart, by: value.translation) }
+                    }
+                    .onEnded { _ in panStart = nil }
+            )
+    }
 }
 
 /// The zoom tool, over the whole canvas: drag a rectangle to fill the view with it, or

@@ -1664,6 +1664,15 @@ struct ZoomToolTests {
         #expect(viewport.pan == CGSize(width: 400 - 800, height: 300 - 600))
     }
 
+    @Test func toolPickerCentresOnTheWindow() {
+        // Inspector showing on the right: the canvas's middle is left of the window's.
+        #expect(ToolPicker.shift(windowMidX: 774, canvasMidX: 639) == 135)
+        // Not measured yet: stays put.
+        #expect(ToolPicker.shift(windowMidX: 774, canvasMidX: 0) == 0)
+        // A passing size while the window opens can't push it far.
+        #expect(ToolPicker.shift(windowMidX: 640, canvasMidX: 50) == ToolPicker.maxShift)
+    }
+
     @Test func zoomStaysWithinItsLimits() {
         let tiny = CanvasViewport().fitting(CGRect(x: 0, y: 0, width: 1, height: 1), in: CGSize(width: 800, height: 600))
         #expect(tiny.zoom == CanvasViewport.zoomRange.upperBound)
