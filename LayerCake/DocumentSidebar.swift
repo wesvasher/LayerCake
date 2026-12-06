@@ -66,7 +66,7 @@ private struct PagesSection: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SidebarHeader(title: "Pages", addHelp: "New Page") {
+            SidebarHeader(title: "Canvases", addHelp: "New Canvas") {
                 document.addPage(undoManager: undoManager)
             }
             List(selection: Binding(
@@ -78,7 +78,7 @@ private struct PagesSection: View {
                         .tag(page.id)
                         .contextMenu {
                             Button("Rename") { startRenaming(page) }
-                            Button("Delete Page", role: .destructive) {
+                            Button("Delete Canvas", role: .destructive) {
                                 document.deletePage(page.id, undoManager: undoManager)
                             }
                             .disabled(document.pages.count == 1)
@@ -92,7 +92,7 @@ private struct PagesSection: View {
     @ViewBuilder
     private func row(for page: Page) -> some View {
         if renamingPageID == page.id {
-            TextField("Page Name", text: $draftName)
+            TextField("Canvas Name", text: $draftName)
                 .textFieldStyle(.plain)
                 .focused($nameFieldFocused)
                 .onSubmit { finishRenaming(page) }
@@ -101,7 +101,7 @@ private struct PagesSection: View {
                     if !focused { finishRenaming(page) }
                 }
         } else {
-            Label(page.name, systemImage: "doc")
+            Label(page.name, systemImage: LayersPanel.canvasSymbol)
                 .simultaneousGesture(TapGesture(count: 2).onEnded { startRenaming(page) })
         }
     }
@@ -138,7 +138,7 @@ private struct FramesSection: View {
             .listStyle(.sidebar)
             .overlay {
                 if document.frames.isEmpty {
-                    Text("No frames on this page. Click + to add one.")
+                    Text("No frames on this canvas. Click + to add one.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

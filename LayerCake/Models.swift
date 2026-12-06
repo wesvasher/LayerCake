@@ -84,6 +84,25 @@ struct Layer: Identifiable, Hashable {
     /// The smoothing that looks like iOS app icons.
     static let iOSCornerSmoothing: CGFloat = 0.6
 
+    /// Named amounts of smoothing to pick from, lightest first.
+    static let cornerSmoothingPresets: [CornerSmoothingPreset] = [
+        .init(name: "Subtle", amount: 0.3),
+        .init(name: "iOS", amount: iOSCornerSmoothing),
+        .init(name: "Full", amount: 1),
+    ]
+
+    /// The preset its smoothing matches, if smoothing is on and it matches one.
+    var cornerSmoothingPreset: CornerSmoothingPreset? {
+        guard smoothCorners else { return nil }
+        return Self.cornerSmoothingPresets.first { abs($0.amount - cornerSmoothing) < 0.005 }
+    }
+
+    /// Turns smoothing on at a preset's amount.
+    mutating func applyCornerSmoothing(_ preset: CornerSmoothingPreset) {
+        smoothCorners = true
+        cornerSmoothing = preset.amount
+    }
+
     /// One radius for every corner: reading it gives the largest; setting it rounds all four.
     var cornerRadius: CGFloat {
         get { cornerRadii.largest }
@@ -222,6 +241,10 @@ struct Page: Identifiable, Hashable, Codable {
 
     /// Its frames, without the canvas board.
     var frames: [Artboard] { artboards.filter { !$0.isCanvas } }
+
+    /// In the app a page is called a canvas: "Canvas 1", "Canvas 2" and so on.
+    static let namePrefix = "Canvas"
+    static func defaultName(_ number: Int) -> String { "\(namePrefix) \(number)" }
 }
 
 /// An edge or middle line to align shapes to.
@@ -396,7 +419,7 @@ final class DesignDocument {
 
     init(artboards: [Artboard] = [.sample], settings: UserDefaults = .standard) {
         self.settings = settings
-        let page = Page(name: "Page 1", artboards: artboards)
+        let page = Page(name: Page.defaultName(1), artboards: artboards)
         pages = [page]
         currentPageID = page.id
     }
@@ -494,8 +517,8 @@ final class DesignDocument {
     /// Adds an empty page after the others and shows it.
     @discardableResult
     func addPage(undoManager: UndoManager?) -> Page.ID {
-        let page = Page(name: Self.nextName("Page", existing: pages.map(\.name)), artboards: [])
-        changeStructure(actionName: "New Page", undoManager: undoManager) {
+        let page = Page(name: Self.nextName(Page.namePrefix, existing: pages.map(\.name)), artboards: [])
+        changeStructure(actionName: "New Canvas", undoManager: undoManager) {
             pages.append(page)
             currentPageID = page.id
             selection = nil
@@ -515,7 +538,7 @@ final class DesignDocument {
     func renamePage(_ id: Page.ID, to name: String, undoManager: UndoManager?) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let p = pages.firstIndex(where: { $0.id == id }), pages[p].name != name else { return }
-        changeStructure(actionName: "Rename Page", undoManager: undoManager) {
+        changeStructure(actionName: "Rename Canvas", undoManager: undoManager) {
             pages[p].name = name
         }
     }
@@ -523,7 +546,7 @@ final class DesignDocument {
     /// Deletes a page and everything on it. The last page can't be deleted.
     func deletePage(_ id: Page.ID, undoManager: UndoManager?) {
         guard pages.count > 1, let p = pages.firstIndex(where: { $0.id == id }) else { return }
-        changeStructure(actionName: "Delete Page", undoManager: undoManager) {
+        changeStructure(actionName: "Delete Canvas", undoManager: undoManager) {
             pages.remove(at: p)
             if currentPageID == id {
                 currentPageID = pages[min(p, pages.count - 1)].id
@@ -962,7 +985,7 @@ final class DesignDocument {
         registerUndo(restoringStructure: before, actionName: "Move", undoManager: undoManager)
     }
 
-    /// "Page 3" when "Page 1" and "Page 2" exist: one more than the highest number in use.
+    /// "Canvas 3" when "Canvas 1" and "Canvas 2" exist: one more than the highest number in use.
     static func nextName(_ base: String, existing: [String]) -> String {
         let numbers = existing.compactMap { name -> Int? in
             guard name.hasPrefix(base + " ") else { return nil }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Counts for one page, shown in the Design panel when nothing is selected.
+/// Counts for one canvas (a page in the code), shown in the Design panel when nothing is selected.
 struct PageStatistics: Equatable {
     var frames = 0
     /// Every shape and image on the page, in frames or loose on the canvas.
@@ -75,14 +75,14 @@ struct FileStatistics: Equatable {
     }
 }
 
-/// The canvas's numbers in the Design panel: what's on this page, then in the whole file.
+/// The canvas's numbers in the Design panel: what's on this canvas, then in the whole file.
 struct CanvasStatisticsSections: View {
     let document: DesignDocument
 
     var body: some View {
         let page = PageStatistics(page: document.currentPage)
         let file = FileStatistics(pages: document.pages, images: document.images)
-        InspectorSection("This Page") {
+        InspectorSection("This Canvas") {
             StatisticRows {
                 StatisticRow("Frames", page.frames)
                 StatisticRow("Layers", page.layers)
@@ -107,7 +107,7 @@ struct CanvasStatisticsSections: View {
         }
         InspectorSection("This File") {
             StatisticRows {
-                StatisticRow("Pages", file.pages)
+                StatisticRow("Canvases", file.pages)
                 StatisticRow("Frames", file.frames)
                 StatisticRow("Layers", file.layers)
                 StatisticRow("Images", file.images)

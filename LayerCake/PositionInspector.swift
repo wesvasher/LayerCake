@@ -218,7 +218,7 @@ struct AppearanceSection: View {
                      get: { $0.cornerRadius }, set: { $0.cornerRadius = $1 }) {
                 CornerGlyph()
             }
-            smoothingBox(shape)
+            Color.clear.frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
         } trailing: {
             ToggleIconButton(symbol: "viewfinder", isOn: shape.separateCorners,
                              help: shape.separateCorners ? "Use one radius for all corners" : "Set each corner's radius") {
@@ -237,6 +237,7 @@ struct AppearanceSection: View {
                 cornerBox(.init(x: 1, y: 1), "Bottom right", maximum: maximum)
             }
         }
+        smoothingRow(shape)
     }
 
     /// One corner's own radius.
@@ -247,11 +248,14 @@ struct AppearanceSection: View {
         }
     }
 
-    /// Corner smoothing: a button turning it on and off, and how much, in percent. Changing
-    /// the amount turns it on.
-    private func smoothingBox(_ shape: Layer) -> some View {
+    /// Corner smoothing, on a row of its own: a labeled switch turning it on and off, and
+    /// how much, in percent, with a menu of presets such as iOS's 60%. Changing the amount
+    /// turns it on.
+    @ViewBuilder
+    private func smoothingRow(_ shape: Layer) -> some View {
         let id = layer.id
         let action = "Change Corner Smoothing"
+        let isOn = shape.smoothCorners
         let value = Binding<CGFloat>(
             get: { (document.layer(withID: id)?.cornerSmoothing ?? 0) * 100 },
             set: { shown in
@@ -261,43 +265,54 @@ struct AppearanceSection: View {
                 }
             }
         )
-        return HStack(spacing: 0) {
-            Button {
-                document.updateLayer(id, actionName: shape.smoothCorners ? "Turn Off Corner Smoothing" : "Turn On Corner Smoothing",
+        InspectorRow {
+            SmoothingSwitch(isOn: isOn) {
+                document.updateLayer(id, actionName: isOn ? "Turn Off Corner Smoothing" : "Turn On Corner Smoothing",
                                      undoManager: undoManager) { $0.smoothCorners.toggle() }
-            } label: {
-                Image(systemName: shape.smoothCorners ? "app.fill" : "app")
-                    .imageScale(.small)
-                    .foregroundStyle(shape.smoothCorners ? Color.accentColor : .secondary)
-                    .frame(width: InspectorMetrics.labelSlot, height: InspectorMetrics.rowHeight, alignment: .leading)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(shape.smoothCorners ? "Turn off corner smoothing" : "Smooth the corners, like iOS icons")
-            ScrubbableNumberField(
-                label: "Corner smoothing", value: value, minimum: 0, maximum: 100, scrubs: false,
-                onScrubBegan: { scrubOrigin = document.layer(withID: id) },
-                onScrubChanged: { shown in
-                    document.updateLayerLive(id) { $0.cornerSmoothing = shown / 100; $0.smoothCorners = true }
-                },
-                onScrubEnded: { endScrub(action) }
-            )
-            .textFieldStyle(.plain)
-            .labelsHidden()
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(shape.smoothCorners ? .primary : .secondary)
-            Text("%").foregroundStyle(.secondary).padding(.leading, 2)
-            Spacer(minLength: 0)
-        }
-        .inspectorBox()
-        .contentShape(Rectangle())
-        .scrubbable(value: value.wrappedValue, minimum: 0, maximum: 100,
-                    onBegan: { scrubOrigin = document.layer(withID: id) },
-                    onChanged: { shown in
+            HStack(spacing: 0) {
+                ScrubbableNumberField(
+                    label: "Corner smoothing", value: value, minimum: 0, maximum: 100, scrubs: false,
+                    onScrubBegan: { scrubOrigin = document.layer(withID: id) },
+                    onScrubChanged: { shown in
                         document.updateLayerLive(id) { $0.cornerSmoothing = shown / 100; $0.smoothCorners = true }
                     },
-                    onEnded: { endScrub(action) })
-        .help("Corner smoothing")
+                    onScrubEnded: { endScrub(action) }
+                )
+                .textFieldStyle(.plain)
+                .labelsHidden()
+                .fixedSize(horizontal: true, vertical: false)
+                Text("%").foregroundStyle(.secondary).padding(.leading, 2)
+                if let preset = shape.cornerSmoothingPreset {
+                    Text(preset.name)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 5)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isOn ? .primary : .secondary)
+            .opacity(isOn ? 1 : 0.6)
+            .inspectorBox()
+            .contentShape(Rectangle())
+            .scrubbable(value: value.wrappedValue, minimum: 0, maximum: 100,
+                        onBegan: { scrubOrigin = document.layer(withID: id) },
+                        onChanged: { shown in
+                            document.updateLayerLive(id) { $0.cornerSmoothing = shown / 100; $0.smoothCorners = true }
+                        },
+                        onEnded: { endScrub(action) })
+            .help(isOn ? "How smooth the corners are" : "Type an amount to smooth the corners")
+        } trailing: {
+            SmoothingPresetMenu(current: shape.cornerSmoothingPreset, isOn: isOn) { preset in
+                if let preset {
+                    document.updateLayer(id, actionName: action, undoManager: undoManager) { $0.applyCornerSmoothing(preset) }
+                } else {
+                    document.updateLayer(id, actionName: "Turn Off Corner Smoothing", undoManager: undoManager) {
+                        $0.smoothCorners = false
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Boxes
@@ -332,6 +347,67 @@ struct AppearanceSection: View {
             document.commitLiveEdit(from: start, actionName: action, undoManager: undoManager)
         }
         scrubOrigin = nil
+    }
+}
+
+/// The switch for corner smoothing: a squircle and the word "Smooth" in a box that fills
+/// with the accent color when it's on, so whether it's on is plain at a glance.
+struct SmoothingSwitch: View {
+    let isOn: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                SmoothRoundedRectangle(radii: CornerRadii(all: 4), smoothing: isOn ? 1 : 0)
+                    .stroke(lineWidth: 1.3)
+                    .frame(width: 11, height: 11)
+                Text("Smooth")
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isOn ? Color.white : .primary)
+            .padding(.horizontal, InspectorMetrics.boxPadding)
+            .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
+            .background(isOn ? Color.accentColor : isHovered ? Color.primary.opacity(0.12) : IconButtonGroup.fill,
+                        in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(isOn ? "Turn off corner smoothing" : "Smooth the corners, like iOS icons")
+        .accessibilityLabel("Smooth corners")
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+/// A menu of named smoothing amounts, such as iOS's 60%, and Off for plain round corners.
+struct SmoothingPresetMenu: View {
+    let current: CornerSmoothingPreset?
+    let isOn: Bool
+    /// The preset picked, or nil for Off.
+    let pick: (CornerSmoothingPreset?) -> Void
+
+    var body: some View {
+        Menu {
+            Toggle("Off (Circular)", isOn: Binding(get: { !isOn }, set: { _ in pick(nil) }))
+            Divider()
+            ForEach(Layer.cornerSmoothingPresets, id: \.self) { preset in
+                Toggle(preset.title, isOn: Binding(get: { current == preset }, set: { _ in pick(preset) }))
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: InspectorMetrics.iconColumn, height: InspectorMetrics.rowHeight)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Smoothing presets")
+        .accessibilityLabel("Smoothing presets")
     }
 }
 

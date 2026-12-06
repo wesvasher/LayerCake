@@ -45,7 +45,7 @@ enum DesignFileError: LocalizedError {
         switch self {
         case .unreadable: "The file couldn't be read."
         case .newerVersion: "This file was made by a newer version of LayerCake."
-        case .noPages: "The file has no pages."
+        case .noPages: "The file has no canvases."
         }
     }
 }

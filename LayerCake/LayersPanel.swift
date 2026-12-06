@@ -41,7 +41,7 @@ struct LayersPanel: View {
         let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
         VStack(spacing: 0) {
             // Nothing selected and nothing loose yet still shows the (empty) canvas.
-            titleBar(frameName: artboard?.name ?? Artboard.canvasName, isCanvas: document.isCanvasFocused)
+            titleBar(frameName: document.isCanvasFocused ? document.currentPage.name : artboard?.name, isCanvas: document.isCanvasFocused)
                 // Above the list, so a row scrolled up under it can't take its clicks.
                 .zIndex(1)
             if !isCollapsed {
@@ -116,7 +116,7 @@ struct LayersPanel: View {
                 Divider()
                 // With nothing loose yet there's no canvas board, so it goes by nil, which
                 // is what the focus is with nothing selected.
-                Label(Artboard.canvasName, systemImage: Self.canvasSymbol)
+                Label(document.currentPage.name, systemImage: Self.canvasSymbol)
                     .tag(document.canvasBoard?.id)
             }
             .pickerStyle(.inline)

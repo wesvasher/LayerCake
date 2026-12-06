@@ -532,7 +532,7 @@ struct PageTests {
 
     @Test func newDocumentHasOnePage() {
         let document = DesignDocument()
-        #expect(document.pages.map(\.name) == ["Page 1"])
+        #expect(document.pages.map(\.name) == ["Canvas 1"])
         #expect(document.currentPage.artboards == document.artboards)
     }
 
@@ -543,7 +543,7 @@ struct PageTests {
         document.selectedLayerID = document.artboards[0].layers[0].id
 
         step(undo) { document.addPage(undoManager: undo) }
-        #expect(document.pages.map(\.name) == ["Page 1", "Page 2"])
+        #expect(document.pages.map(\.name) == ["Canvas 1", "Canvas 2"])
         #expect(document.currentPageID != firstPage)
         #expect(document.artboards.isEmpty)
         #expect(document.selection == nil)
@@ -2163,5 +2163,29 @@ extension DesignDocument {
     func addShapeInFrame(_ kind: Layer.Kind, undoManager: UndoManager?) -> Layer.ID? {
         if selection == nil, let first = frames.first { selectedArtboardID = first.id }
         return addShape(kind, canvasMiddle: .zero, undoManager: undoManager)
+    }
+
+}
+
+@Suite struct CornerSmoothingPresetTests {
+    @Test func presetsAreNamedAndOrdered() {
+        let presets = Layer.cornerSmoothingPresets
+        #expect(presets.map(\.title) == ["Subtle 30%", "iOS 60%", "Full 100%"])
+        #expect(presets.map(\.amount) == presets.map(\.amount).sorted())
+    }
+
+    @Test func applyingAPresetTurnsSmoothingOn() {
+        var layer = Layer(name: "R", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 100), fill: .red)
+        #expect(layer.cornerSmoothingPreset == nil)
+        let full = Layer.cornerSmoothingPresets.last!
+        layer.applyCornerSmoothing(full)
+        #expect(layer.smoothCorners && layer.cornerSmoothing == 1)
+        #expect(layer.cornerSmoothingPreset == full)
+        layer.cornerSmoothing = 0.45
+        #expect(layer.cornerSmoothingPreset == nil)
+        layer.cornerSmoothing = 0.6
+        #expect(layer.cornerSmoothingPreset?.name == "iOS")
+        layer.smoothCorners = false
+        #expect(layer.cornerSmoothingPreset == nil)
     }
 }

@@ -1140,7 +1140,7 @@ struct InspectorView: View {
                     artboardSettings(artboard)
                 } else {
                     // Nothing selected: the canvas itself.
-                    NameHeader(title: Artboard.canvasName, detail: document.currentPage.name)
+                    NameHeader(title: document.currentPage.name, detail: "Canvas")
                     InspectorSection("Background") {
                         CanvasBackgroundPicker(selection: Binding(
                             get: { document.currentPage.background },

@@ -157,3 +157,13 @@ struct SmoothRoundedRectangle: Shape {
         return (p, [lead, arc, trail])
     }
 }
+
+/// A named amount of corner smoothing, such as iOS's 60%.
+struct CornerSmoothingPreset: Hashable {
+    var name: String
+    /// From 0 to 1.
+    var amount: CGFloat
+
+    /// "iOS 60%".
+    var title: String { "\(name) \(Int((amount * 100).rounded()))%" }
+}
