@@ -96,9 +96,10 @@ enum Snapping {
     /// and the edges and center lines of every other layer.
     private static func targets(moving: Set<Layer.ID>, in artboard: Artboard) -> (x: [CGFloat], y: [CGFloat]) {
         let others = artboard.layers.filter { !moving.contains($0.id) && !artboard.isHidden($0.id) }
-        let x: [CGFloat] = [0, artboard.size.width / 2, artboard.size.width]
+        // The canvas has no edges to snap to, only the other loose shapes.
+        let x: [CGFloat] = (artboard.isCanvas ? [] : [0, artboard.size.width / 2, artboard.size.width])
             + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.visualBounds.minX, layer.visualBounds.midX, layer.visualBounds.maxX] }
-        let y: [CGFloat] = [0, artboard.size.height / 2, artboard.size.height]
+        let y: [CGFloat] = (artboard.isCanvas ? [] : [0, artboard.size.height / 2, artboard.size.height])
             + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.visualBounds.minY, layer.visualBounds.midY, layer.visualBounds.maxY] }
         return (x, y)
     }
@@ -127,10 +128,12 @@ enum Snapping {
         let besideVertically = others.filter { $0.minY < frame.maxY && $0.maxY > frame.minY }
         let besideHorizontally = others.filter { $0.minX < frame.maxX && $0.maxX > frame.minX }
 
-        let left = besideVertically.filter { $0.maxX <= frame.minX }.map(\.maxX).max() ?? 0
-        let right = besideVertically.filter { $0.minX >= frame.maxX }.map(\.minX).min() ?? artboard.size.width
-        let top = besideHorizontally.filter { $0.maxY <= frame.minY }.map(\.maxY).max() ?? 0
-        let bottom = besideHorizontally.filter { $0.minY >= frame.maxY }.map(\.minY).min() ?? artboard.size.height
+        // On the canvas, with no edges, a side with nothing beside it has no gap to show.
+        let edges = artboard.isCanvas ? frame : CGRect(origin: .zero, size: artboard.size)
+        let left = besideVertically.filter { $0.maxX <= frame.minX }.map(\.maxX).max() ?? edges.minX
+        let right = besideVertically.filter { $0.minX >= frame.maxX }.map(\.minX).min() ?? edges.maxX
+        let top = besideHorizontally.filter { $0.maxY <= frame.minY }.map(\.maxY).max() ?? edges.minY
+        let bottom = besideHorizontally.filter { $0.minY >= frame.maxY }.map(\.minY).min() ?? edges.maxY
 
         return [
             DistanceMeasurement(from: CGPoint(x: left, y: frame.midY), to: CGPoint(x: frame.minX, y: frame.midY)),

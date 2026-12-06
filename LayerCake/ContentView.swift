@@ -96,7 +96,7 @@ struct DocumentWindow: View {
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
         // Object → Resize to Fit (⌥⇧⌘R), for the selected frame.
-        .focusedSceneValue(\.resizeToFit, document.selectedArtboardID.map { id in
+        .focusedSceneValue(\.resizeToFit, document.selectedArtboard.map(\.id).map { id in
             ResizeToFitAction(artboardID: id) { document.resizeToFit(id, undoManager: undoManager) }
         })
         .background { KeyDownReader(handler: handleKey) }
@@ -295,8 +295,11 @@ struct CanvasView: View {
             // Picking a frame in the Layers panel's menu zooms to fit it, clear of the panel.
             .onChange(of: document.frameZoom) { _, request in
                 guard let request, let artboard = document.artboard(withID: request.artboard) else { return }
+                // For the canvas, everything loose on it.
+                let rect = artboard.isCanvas ? artboard.contentBounds : artboard.canvasFrame
+                guard let rect else { return }
                 withAnimation(.snappy(duration: 0.35)) {
-                    viewport = viewport.fitting(artboard.canvasFrame, in: visibleCanvas, margin: Self.frameZoomMargin)
+                    viewport = viewport.fitting(rect, in: visibleCanvas, margin: Self.frameZoomMargin)
                 }
             }
             // Saved with this file only; new files open at 100%.
@@ -339,26 +342,32 @@ struct CanvasView: View {
         }
     }
 
+    @ViewBuilder
     private func artboardView(_ artboard: Artboard) -> some View {
-        let isSelected = document.selectedArtboardID == artboard.id
-        let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
-        let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
-        return ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight) {
-            shapeMove = $0
-        }
-            // Dragging an empty part of the frame moves the frame. Shapes have their own
-            // drag, which wins over this one, so dragging a shape still moves just the shape.
-            .gesture(frameMoveGesture(for: artboard))
-            .overlay(alignment: .topLeading) {
-                if isSelected { frameHandles(for: artboard) }
+        if artboard.isCanvas {
+            // Loose shapes: no edges to highlight, move or resize.
+            ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom) { shapeMove = $0 }
+        } else {
+            let isSelected = document.selectedArtboardID == artboard.id
+            let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
+            let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
+            ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight) {
+                shapeMove = $0
             }
+                // Dragging an empty part of the frame moves the frame. Shapes have their own
+                // drag, which wins over this one, so dragging a shape still moves just the shape.
+                .gesture(frameMoveGesture(for: artboard))
+                .overlay(alignment: .topLeading) {
+                    if isSelected { frameHandles(for: artboard) }
+                }
+        }
     }
 
     /// Every frame's name, just above its top-left corner. Drawn outside the zoomed
     /// canvas, so names stay the same size and sharp at any zoom, like Figma's.
     private var frameLabels: some View {
         ZStack(alignment: .topLeading) {
-            ForEach(document.artboards) { artboard in
+            ForEach(document.frames) { artboard in
                 frameLabel(artboard)
                     .offset(x: artboard.origin.x * viewport.zoom + viewport.pan.width,
                             y: artboard.origin.y * viewport.zoom + viewport.pan.height)
@@ -485,7 +494,41 @@ enum FrameHighlight {
 /// into if let go now, if another.
 struct ShapeMove: Equatable {
     var source: Artboard.ID
+    /// The frame they'd go into, which lights up; nil for their own frame or the canvas.
     var target: Artboard.ID?
+}
+
+/// A tap anywhere in the view's frame, empty parts included, when `isOn`.
+private struct EmptyAreaTap: ViewModifier {
+    let isOn: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content.contentShape(Rectangle()).onTapGesture(perform: action)
+        } else {
+            content
+        }
+    }
+}
+
+/// Where dragged shapes go when let go: into another frame, or loose onto the canvas.
+enum MoveDestination: Equatable {
+    case frame(Artboard.ID)
+    case canvas
+
+    var frame: Artboard.ID? {
+        if case .frame(let id) = self { id } else { nil }
+    }
+
+    /// Where shapes on `source` whose middle is at `middle` on the canvas go: the topmost
+    /// of `frames` under it, or the canvas when none is; nil when that's where they are.
+    static func `for`(middle: CGPoint, from source: Artboard, frames: [Artboard]) -> MoveDestination? {
+        if let target = frames.last(where: { $0.canvasFrame.contains(middle) }) {
+            return target.id == source.id ? nil : .frame(target.id)
+        }
+        return source.isCanvas ? nil : .canvas
+    }
 }
 
 struct ArtboardView: View {
@@ -527,7 +570,10 @@ struct ArtboardView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Rectangle().fill(artboard.background)
+            // The canvas board has no background, so clicks on empty canvas reach the canvas.
+            if !artboard.isCanvas {
+                Rectangle().fill(artboard.background)
+            }
             // Hidden shapes aren't drawn. Locked ones are, but clicks and drags pass
             // through them to the frame underneath.
             ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
@@ -563,15 +609,23 @@ struct ArtboardView: View {
                 }
                 resizeHandles(for: selected)
             }
-            DragOverlay(size: artboard.size, zoom: zoom, guides: guides, distances: distances)
+            DragOverlay(extent: guideExtent, zoom: zoom, guides: guides, distances: distances)
         }
         // Pinned to the top-left corner: a layer reaching past the frame's edge makes the
         // stack bigger than the frame, and centring that would shift every layer.
-        .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
+        .frame(width: max(reach.maxX, 1), height: max(reach.maxY, 1), alignment: .topLeading)
         .coordinateSpace(.named(Self.space))
+        // Shapes only take clicks inside this view's own frame, so the canvas board's frame
+        // stretches over everything loose on it, left of and above its corner too, and is
+        // then moved back so its corner stays at the canvas's origin.
+        .padding(.leading, max(-reach.minX, 0))
+        .padding(.top, max(-reach.minY, 0))
+        .offset(x: min(reach.minX, 0), y: min(reach.minY, 0))
         // Shapes being dragged show outside the frame, on their way to another one.
-        .clipShape(Rectangle().inset(by: moveOrigins.isEmpty ? 0 : -100_000))
-        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+        // Loose shapes on the canvas have no edges to be cut off at.
+        .clipShape(Rectangle().inset(by: moveOrigins.isEmpty && !artboard.isCanvas ? 0 : -100_000))
+        // Frames cast a shadow; the canvas board isn't a thing on the canvas to shadow.
+        .shadow(color: .black.opacity(artboard.isCanvas ? 0 : 0.15), radius: artboard.isCanvas ? 0 : 4, y: 1)
         .overlay {
             if highlight != .none {
                 // Drawn just outside the frame's edge so it covers none of the content,
@@ -583,12 +637,30 @@ struct ArtboardView: View {
                     .allowsHitTesting(false)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { document.selection = nil }
+        // Clicking an empty part of a frame clears the selection. The canvas board has no
+        // empty part of its own: clicks there are on the canvas. (A content shape would
+        // also limit where its loose shapes take clicks, so it gets none.)
+        .modifier(EmptyAreaTap(isOn: !artboard.isCanvas) { document.selection = nil })
         // Pressing or releasing ⌘, ⇧ or ⌥ mid-drag takes effect without waiting for the mouse to move.
         .onModifierKeysChanged(mask: [.command, .shift, .option]) { _, _ in
             if dragOrigin != nil || !moveOrigins.isEmpty { applyDrag() }
         }
+    }
+
+    /// What this view covers, in this artboard's points: a frame's own rectangle, or for
+    /// the canvas board everything loose on it, with room around for its handles.
+    private var reach: CGRect {
+        guard artboard.isCanvas else { return CGRect(origin: .zero, size: artboard.size) }
+        guard let content = artboard.contentBounds else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        let room = 40 / zoom
+        return content.insetBy(dx: -room, dy: -room)
+    }
+
+    /// Where snap guides reach, in this artboard's points: across the frame, or across
+    /// everything loose on the canvas.
+    private var guideExtent: CGRect {
+        guard artboard.isCanvas else { return CGRect(origin: .zero, size: artboard.size) }
+        return document.artboard(withID: artboard.id)?.contentBounds ?? .zero
     }
 
     /// This artboard's own points, for pointer positions while turning a shape.
@@ -789,26 +861,27 @@ struct ArtboardView: View {
             .onEnded { _ in endDrag() }
     }
 
-    /// The frame the moving shapes would go into if let go now: the topmost one under
-    /// their middle, when that's another frame. Nil while they're over their own frame
-    /// or empty canvas.
-    private func moveTarget() -> Artboard.ID? {
+    /// Where the moving shapes would go if let go now, going by their middle: into the
+    /// topmost other frame under it, or out onto the canvas when it's over empty canvas.
+    /// Nil while they're over their own frame, or loose shapes are over empty canvas.
+    private func moveDestination() -> MoveDestination? {
         guard !moveOrigins.isEmpty, let current = document.artboard(withID: artboard.id) else { return nil }
         let moving = Set(moveOrigins.map(\.id))
         let frames = current.layers.filter { moving.contains($0.id) }.map(\.visualBounds)
         guard let first = frames.first else { return nil }
         let bounds = frames.dropFirst().reduce(first) { $0.union($1) }
         let middle = CGPoint(x: current.origin.x + bounds.midX, y: current.origin.y + bounds.midY)
-        let target = document.artboards.last { $0.canvasFrame.contains(middle) }
-        return target?.id == artboard.id ? nil : target?.id
+        return MoveDestination.for(middle: middle, from: current, frames: document.frames)
     }
 
     private func endDrag() {
         if let before = moveBefore {
             // Let go over another frame: the shapes move into it, staying where they are
             // on the canvas, in the same undo step as the move.
-            if let target = moveTarget() {
-                document.transferItemsLive(movedItems, to: target)
+            switch moveDestination() {
+            case .frame(let target): document.transferItemsLive(movedItems, to: target)
+            case .canvas: document.transferItemsLive(movedItems, to: document.canvasBoardIDLive())
+            case nil: break
             }
             onShapeMove(nil)
             if isDuplicating {
@@ -863,7 +936,7 @@ struct ArtboardView: View {
         distances = measuring ? Snapping.distances(from: frame, moving: moving, in: artboard) : []
 
         document.moveLayersLive(moveOrigins, by: CGSize(width: frame.minX - start.minX, height: frame.minY - start.minY))
-        onShapeMove(ShapeMove(source: artboard.id, target: moveTarget()))
+        onShapeMove(ShapeMove(source: artboard.id, target: moveDestination()?.frame))
     }
 
     private func applyResize(_ start: Layer, handle: ResizeHandle) {
@@ -945,7 +1018,8 @@ extension ResizeHandle {
 /// Snap guides and distance labels drawn over an artboard while a layer is dragged.
 /// Lines and labels are scaled against the zoom so they look the same at every zoom level.
 struct DragOverlay: View {
-    let size: CGSize
+    /// Where guide lines reach, in the artboard's points.
+    let extent: CGRect
     let zoom: CGFloat
     let guides: [SnapGuide]
     let distances: [DistanceMeasurement]
@@ -958,11 +1032,11 @@ struct DragOverlay: View {
                 for guide in guides {
                     switch guide.orientation {
                     case .vertical:
-                        path.move(to: CGPoint(x: guide.position, y: 0))
-                        path.addLine(to: CGPoint(x: guide.position, y: size.height))
+                        path.move(to: CGPoint(x: guide.position, y: extent.minY))
+                        path.addLine(to: CGPoint(x: guide.position, y: extent.maxY))
                     case .horizontal:
-                        path.move(to: CGPoint(x: 0, y: guide.position))
-                        path.addLine(to: CGPoint(x: size.width, y: guide.position))
+                        path.move(to: CGPoint(x: extent.minX, y: guide.position))
+                        path.addLine(to: CGPoint(x: extent.maxX, y: guide.position))
                     }
                 }
             }
@@ -995,7 +1069,8 @@ struct DragOverlay: View {
                     .position(x: (distance.from.x + distance.to.x) / 2, y: (distance.from.y + distance.to.y) / 2)
             }
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        // Laid out from the artboard's corner, so positions are artboard points.
+        .frame(width: max(extent.maxX, 0), height: max(extent.maxY, 0), alignment: .topLeading)
         .allowsHitTesting(false)
     }
 }

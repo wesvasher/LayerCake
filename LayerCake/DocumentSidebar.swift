@@ -130,14 +130,14 @@ private struct FramesSection: View {
                 document.addArtboard(undoManager: undoManager)
             }
             List(selection: frameSelection) {
-                ForEach(document.artboards) { artboard in
+                ForEach(document.frames) { artboard in
                     Label(artboard.name, systemImage: LayersPanel.frameSymbol)
                         .tag(artboard.id)
                 }
             }
             .listStyle(.sidebar)
             .overlay {
-                if document.artboards.isEmpty {
+                if document.frames.isEmpty {
                     Text("No frames on this page. Click + to add one.")
                         .font(.callout)
                         .foregroundStyle(.secondary)

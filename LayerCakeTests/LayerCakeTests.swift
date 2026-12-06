@@ -1241,15 +1241,21 @@ struct ImageImportTests {
         #expect(layer.imageID.flatMap { document.images[$0] } == image.asset)
     }
 
-    @Test func droppedOnEmptyCanvasGetsAFrameOfItsOwn() throws {
+    @Test func droppedOnEmptyCanvasSitsLooseOnTheCanvas() throws {
         let document = DesignDocument.untitled()
         let image = try #require(ImageImport.read(data: try imageData(width: 300, height: 200, dpi: 144), name: "Shot"))
         document.addImages([image], at: CGPoint(x: 2000, y: 1000), undoManager: nil)
-        let frame = try #require(document.artboards.last)
-        #expect(document.artboards.count == 2)
-        #expect(frame.name == "Shot")
-        #expect(frame.canvasFrame == CGRect(x: 1925, y: 950, width: 150, height: 100))
-        #expect(frame.layers.map(\.frame) == [CGRect(x: 0, y: 0, width: 150, height: 100)])
+        // No new frame: it goes on the page's canvas board, at canvas positions.
+        #expect(document.frames.count == 1)
+        let canvas = try #require(document.canvasBoard)
+        #expect(canvas.origin == .zero)
+        #expect(canvas.layers.map(\.frame) == [CGRect(x: 1925, y: 950, width: 150, height: 100)])
+        #expect(document.selectedLayerID == canvas.layers.first?.id)
+        // Saved and opened again, it's still loose.
+        let reopened = DesignDocument.untitled()
+        reopened.load(try DesignFile.decoded(from: document.file.encoded()))
+        #expect(reopened.canvasBoard?.layers.map(\.frame) == canvas.layers.map(\.frame))
+        #expect(reopened.frames.count == 1)
     }
 
     @Test func undoRemovesDroppedImages() throws {
@@ -1454,6 +1460,62 @@ struct ImageZoomStyleTests {
         #expect(ImageZoomStyle.sharp.interpolation(screenPixelsPerImagePixel: 1) == .high)
         #expect(ImageZoomStyle.sharp.interpolation(screenPixelsPerImagePixel: 0.5) == .high)
         #expect(ImageZoomStyle.smooth.interpolation(screenPixelsPerImagePixel: 4) == .high)
+    }
+}
+
+@MainActor
+struct LooseShapeTests {
+    @Test func shapesLetGoOverEmptyCanvasGoLooseAndBackIntoAFrame() throws {
+        let frame = Artboard.sample  // 800×600 at (60, 80)
+        let document = DesignDocument(artboards: [frame])
+        // Middle far right of the frame: out onto the canvas.
+        let out = MoveDestination.for(middle: CGPoint(x: 2000, y: 300), from: frame, frames: document.frames)
+        #expect(out == .canvas)
+        // Middle still over its own frame: it stays.
+        #expect(MoveDestination.for(middle: CGPoint(x: 100, y: 100), from: frame, frames: document.frames) == nil)
+
+        let card = frame.layers[0].id  // (80, 80) in the frame, so (140, 160) on the canvas
+        let undo = UndoManager()
+        let before = document.snapshot
+        document.transferItemsLive([card], to: document.canvasBoardIDLive())
+        document.commitMove(restoring: before, undoManager: undo)
+        let canvas = try #require(document.canvasBoard)
+        #expect(canvas.layers.map(\.id) == [card])
+        #expect(canvas.layers[0].frame.origin == CGPoint(x: 140, y: 160))
+        // Loose shapes are over frames, and the canvas isn't one of the page's frames.
+        #expect(document.artboards.last?.isCanvas == true)
+        #expect(document.frames.map(\.id) == [frame.id])
+
+        // From the canvas, over the frame: back in.
+        let back = MoveDestination.for(middle: CGPoint(x: 300, y: 300), from: canvas, frames: document.frames)
+        #expect(back == .frame(frame.id))
+        // A loose shape over empty canvas stays loose.
+        #expect(MoveDestination.for(middle: CGPoint(x: 5000, y: 0), from: canvas, frames: document.frames) == nil)
+
+        undo.undo()
+        #expect(document.canvasBoard == nil)
+        #expect(document.artboards == [frame])
+    }
+
+    @Test func looseShapesHaveNoFrameToAlignOrSnapToOrStepOutTo() throws {
+        let document = DesignDocument(artboards: [Artboard.sample])
+        let image = try #require(ImageImport.read(data: try imageData(width: 100, height: 100, dpi: 72), name: "Pic"))
+        let id = try #require(document.addImages([image], at: CGPoint(x: 3000, y: 3000), undoManager: nil).first)
+        let start = try #require(document.layer(withID: id)).frame
+
+        document.align([id], .left, undoManager: nil)
+        #expect(document.layer(withID: id)?.frame == start)
+
+        let canvas = try #require(document.canvasBoard)
+        let snapped = Snapping.snap(start.offsetBy(dx: 3, dy: 3), moving: id, in: canvas, threshold: 8)
+        #expect(snapped.guides.isEmpty)
+        #expect(Snapping.distances(from: start, moving: id, in: canvas).isEmpty)
+
+        document.selectParent()
+        #expect(document.selection == nil)
+        // New frames go under loose shapes.
+        document.addArtboard(undoManager: nil)
+        #expect(document.artboards.last?.isCanvas == true)
     }
 }
 

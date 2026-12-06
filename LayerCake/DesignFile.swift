@@ -141,7 +141,7 @@ extension Layer: Codable {
 
 extension Artboard: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, origin, size, background, layers, groups
+        case id, name, origin, size, background, layers, groups, isCanvas
     }
 
     init(from decoder: Decoder) throws {
@@ -153,7 +153,8 @@ extension Artboard: Codable {
             size: try c.decode(CGSize.self, forKey: .size),
             background: Color(try c.decode(Color.Resolved.self, forKey: .background)),
             layers: try c.decode([Layer].self, forKey: .layers),
-            groups: try c.decodeIfPresent([LayerGroup].self, forKey: .groups) ?? []
+            groups: try c.decodeIfPresent([LayerGroup].self, forKey: .groups) ?? [],
+            isCanvas: try c.decodeIfPresent(Bool.self, forKey: .isCanvas) ?? false
         )
     }
 
@@ -166,5 +167,6 @@ extension Artboard: Codable {
         try c.encode(background.resolve(in: EnvironmentValues()), forKey: .background)
         try c.encode(layers, forKey: .layers)
         try c.encode(groups, forKey: .groups)
+        if isCanvas { try c.encode(isCanvas, forKey: .isCanvas) }
     }
 }

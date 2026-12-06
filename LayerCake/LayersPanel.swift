@@ -39,7 +39,7 @@ struct LayersPanel: View {
     var body: some View {
         let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
         VStack(spacing: 0) {
-            titleBar(frameName: artboard?.name)
+            titleBar(frameName: artboard?.name, isCanvas: artboard?.isCanvas ?? false)
                 // Above the list, so a row scrolled up under it can't take its clicks.
                 .zIndex(1)
             if !isCollapsed {
@@ -95,7 +95,7 @@ struct LayersPanel: View {
 
     /// "Layers" on the left, which collapses the panel when clicked, and on the right
     /// a menu button naming the frame whose layers are listed, to switch to another.
-    private func titleBar(frameName: String?) -> some View {
+    private func titleBar(frameName: String?, isCanvas: Bool) -> some View {
         HStack(spacing: 4) {
             Button {
                 withAnimation(.snappy(duration: 0.2)) { isCollapsed.toggle() }
@@ -117,29 +117,35 @@ struct LayersPanel: View {
             .help(isCollapsed ? "Show Layers" : "Collapse Layers")
 
             if let frameName {
-                frameMenu(frameName)
+                frameMenu(frameName, isCanvas: isCanvas)
                     .padding(.trailing, 6)
             }
         }
     }
 
-    /// Lists every frame on the page; choosing one selects it and shows its layers.
-    private func frameMenu(_ frameName: String) -> some View {
+    /// Lists every frame on the page, and the canvas when anything sits loose on it;
+    /// choosing one selects it, shows its layers and zooms the canvas to it.
+    private func frameMenu(_ frameName: String, isCanvas: Bool) -> some View {
         Menu {
             Picker("Frame", selection: Binding(
                 get: { document.focusedArtboardID },
                 // Picking a frame also zooms the canvas to it.
                 set: { if let id = $0 { document.zoom(toArtboard: id) } }
             )) {
-                ForEach(document.artboards) { artboard in
+                ForEach(document.frames) { artboard in
                     Label(artboard.name, systemImage: Self.frameSymbol)
                         .tag(Optional(artboard.id))
+                }
+                if let canvas = document.canvasBoard, !canvas.layers.isEmpty {
+                    Divider()
+                    Label(Artboard.canvasName, systemImage: Self.canvasSymbol)
+                        .tag(Optional(canvas.id))
                 }
             }
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            FrameMenuLabel(name: frameName)
+            FrameMenuLabel(name: frameName, symbol: isCanvas ? Self.canvasSymbol : Self.frameSymbol)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -150,6 +156,8 @@ struct LayersPanel: View {
 
     /// The symbol for a frame, like Figma's.
     static let frameSymbol = "number"
+    /// The symbol for the canvas's loose shapes.
+    static let canvasSymbol = "square.dashed"
 
     private func layerList(_ artboard: Artboard?) -> some View {
         let rows = artboard.map { LayerRowItem.rows(for: $0.tree, expanded: expandedGroups) } ?? []
@@ -543,11 +551,12 @@ struct LayerRow: View {
 /// on a light background that darkens under the pointer, so it reads as clickable.
 private struct FrameMenuLabel: View {
     let name: String
+    var symbol = LayersPanel.frameSymbol
     @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: LayersPanel.frameSymbol)
+            Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
             Text(name)

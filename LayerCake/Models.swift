@@ -137,6 +137,14 @@ struct Artboard: Identifiable, Hashable {
     /// next to each other; see `LayerNode`.
     var layers: [Layer]
     var groups: [LayerGroup] = []
+    /// The page's canvas itself rather than a frame: it holds the shapes and images that
+    /// sit loose on the canvas, outside every frame. Each page has at most one. It sits
+    /// at the canvas's origin, so its shapes' positions are canvas positions, and it has
+    /// no edges, background or name on screen. See `DesignDocument.canvasBoard`.
+    var isCanvas = false
+
+    /// The name the canvas's loose shapes go by in the Layers panel.
+    static let canvasName = "Canvas"
 
     /// The artboard's rectangle on the canvas.
     var canvasFrame: CGRect { CGRect(origin: origin, size: size) }
@@ -170,7 +178,11 @@ struct Artboard: Identifiable, Hashable {
 struct Page: Identifiable, Hashable, Codable {
     var id = UUID()
     var name: String
+    /// Its frames, and its canvas board (if it has loose shapes) last, drawn on top.
     var artboards: [Artboard]
+
+    /// Its frames, without the canvas board.
+    var frames: [Artboard] { artboards.filter { !$0.isCanvas } }
 }
 
 /// An edge or middle line to align shapes to.
@@ -275,14 +287,36 @@ final class DesignDocument {
     }
 
     /// The artboard the sidebar's Layers column lists: the selected artboard, else the one
-    /// holding the selected layer, else the current page's first artboard.
+    /// holding the selected layer, else the current page's first frame, or its canvas
+    /// board when it has no frames.
     var focusedArtboardID: Artboard.ID? {
         switch selection {
         case .artboard(let id): return id
         case .items(let ids):
             return ids.lazy.compactMap { self.locate(item: $0) }.first.map { pages[$0.page].artboards[$0.artboard].id }
-        case nil: return artboards.first?.id
+        case nil: return (frames.first ?? artboards.first)?.id
         }
+    }
+
+    /// The current page's frames, without its canvas board.
+    var frames: [Artboard] { currentPage.frames }
+
+    /// The current page's canvas board, holding its loose shapes, if it has one.
+    var canvasBoard: Artboard? { artboards.first(where: \.isCanvas) }
+
+    /// The current page's canvas board's index, adding an empty one on top if there's none.
+    /// Call inside a change that records undo.
+    private func canvasBoardIndex() -> Int {
+        if let index = artboards.firstIndex(where: \.isCanvas) { return index }
+        artboards.append(Artboard(name: Artboard.canvasName, size: CGSize(width: 1, height: 1),
+                                  background: .clear, layers: [], isCanvas: true))
+        return artboards.count - 1
+    }
+
+    /// The current page's canvas board's ID, adding one if there's none, without recording
+    /// undo. For a drag that ends on empty canvas; the drag's `commitMove` records it.
+    func canvasBoardIDLive() -> Artboard.ID {
+        artboards[canvasBoardIndex()].id
     }
 
     /// Edits sharing a key within this window collapse into one undo step,
@@ -369,8 +403,9 @@ final class DesignDocument {
         selectedLayerID.flatMap(layer(withID:))
     }
 
+    /// The selected frame. Nil when it's the canvas board, which has no settings of its own.
     var selectedArtboard: Artboard? {
-        selectedArtboardID.flatMap(artboard(withID:))
+        selectedArtboardID.flatMap(artboard(withID:)).flatMap { $0.isCanvas ? nil : $0 }
     }
 
     func artboard(withID id: Artboard.ID) -> Artboard? {
@@ -435,9 +470,10 @@ final class DesignDocument {
     @discardableResult
     func addArtboard(undoManager: UndoManager?) -> Artboard.ID {
         let gap: CGFloat = 100
-        let origin = artboards.isEmpty
+        let frames = frames
+        let origin = frames.isEmpty
             ? CGPoint(x: 60, y: 80)
-            : CGPoint(x: artboards.map(\.canvasFrame.maxX).max()! + gap, y: artboards.map(\.origin.y).min()!)
+            : CGPoint(x: frames.map(\.canvasFrame.maxX).max()! + gap, y: frames.map(\.origin.y).min()!)
         return addArtboard(at: CGRect(origin: origin, size: CGSize(width: 800, height: 600)), undoManager: undoManager)
     }
 
@@ -453,7 +489,8 @@ final class DesignDocument {
             layers: []
         )
         changeStructure(actionName: "New Frame", undoManager: undoManager) {
-            artboards.append(artboard)
+            // Below the canvas board, so loose shapes stay on top.
+            artboards.insert(artboard, at: artboards.firstIndex(where: \.isCanvas) ?? artboards.endIndex)
             selectedArtboardID = artboard.id
         }
         return artboard.id
@@ -488,8 +525,8 @@ final class DesignDocument {
     static let dropCascade: CGFloat = 20
 
     /// Places images dropped at `point` on the canvas. Over a frame they go in that frame,
-    /// on top, centred on the drop point. Over empty canvas each gets a new frame of its
-    /// own size, side by side from the drop point, since layers always sit in a frame.
+    /// on top, centred on the drop point. Over empty canvas they sit loose on the canvas,
+    /// side by side from the drop point.
     /// Selects the last image. Returns the new image layers' IDs.
     @discardableResult
     func addImages(_ imported: [ImportedImage], at point: CGPoint, undoManager: UndoManager?) -> [Layer.ID] {
@@ -498,7 +535,7 @@ final class DesignDocument {
         let actionName = imported.count == 1 ? "Add Image" : "Add Images"
         changeStructure(actionName: actionName, undoManager: undoManager) {
             // The topmost frame under the point.
-            if let a = artboards.lastIndex(where: { $0.canvasFrame.contains(point) }) {
+            if let a = artboards.lastIndex(where: { !$0.isCanvas && $0.canvasFrame.contains(point) }) {
                 let local = CGPoint(x: point.x - artboards[a].origin.x, y: point.y - artboards[a].origin.y)
                 for (i, image) in imported.enumerated() {
                     let step = CGFloat(i) * Self.dropCascade
@@ -513,16 +550,12 @@ final class DesignDocument {
                 let gap: CGFloat = 40
                 var x = (point.x - imported[0].pointSize.width / 2).rounded()
                 for image in imported {
-                    let size = CGSize(width: image.pointSize.width.rounded(), height: image.pointSize.height.rounded())
-                    let layer = imageLayer(image, at: .zero)
-                    artboards.append(Artboard(
-                        name: image.name,
-                        origin: CGPoint(x: x, y: (point.y - size.height / 2).rounded()),
-                        size: CGSize(width: max(size.width, 1), height: max(size.height, 1)),
-                        layers: [layer]
-                    ))
+                    // The canvas board sits at the canvas's origin, so these are canvas positions.
+                    let layer = imageLayer(image, at: CGPoint(x: x, y: (point.y - image.pointSize.height / 2).rounded()))
+                    let c = canvasBoardIndex()
+                    artboards[c].layers.append(layer)
                     added.append(layer.id)
-                    x += size.width + gap
+                    x += image.pointSize.width.rounded() + gap
                 }
             }
             selectedLayerID = added.last
@@ -547,6 +580,8 @@ final class DesignDocument {
         let board = pages[p].artboards[a]
         let boxes = board.normalized(items).compactMap { id in board.bounds(of: id).map { (id, $0) } }
         guard let first = boxes.first?.1 else { return }
+        // A loose shape has no frame to line up with.
+        guard boxes.count > 1 || !board.isCanvas else { return }
         let target = boxes.count == 1
             ? CGRect(origin: .zero, size: board.size)
             : boxes.dropFirst().reduce(first) { $0.union($1.1) }
@@ -735,7 +770,8 @@ final class DesignDocument {
             guard let (p, a) = locate(items: ids) else { selection = nil; return }
             let artboard = pages[p].artboards[a]
             if ids.allSatisfy({ artboard.parentID(of: $0) == nil }) {
-                selectedArtboardID = artboard.id
+                // Loose shapes have no frame to step out to.
+                selection = artboard.isCanvas ? nil : .artboard(artboard.id)
             } else {
                 selectedItemIDs = artboard.normalized(Set(ids.map { artboard.parentID(of: $0) ?? $0 }))
             }
@@ -948,7 +984,7 @@ final class DesignDocument {
     /// frame's edges move; its contents stay where they are on the canvas. Does nothing
     /// for a frame with nothing showing in it.
     func resizeToFit(_ id: Artboard.ID, undoManager: UndoManager?) {
-        guard let (p, a) = locate(artboard: id),
+        guard let (p, a) = locate(artboard: id), !pages[p].artboards[a].isCanvas,
               let fit = pages[p].artboards[a].contentBounds,
               fit != CGRect(origin: .zero, size: pages[p].artboards[a].size)
         else { return }
