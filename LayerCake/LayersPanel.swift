@@ -300,6 +300,12 @@ struct LayersPanel: View {
             }
             document.zoom(toItem: row.id)
         }
+        Divider()
+        // The whole selection when the row is part of it, else just this row.
+        let items = document.selectedItemIDs.contains(row.id) ? document.selectedItemIDs : [row.id]
+        Button(items.count == 1 ? "Delete" : "Delete \(items.count) Layers", systemImage: "trash", role: .destructive) {
+            document.delete(items, undoManager: undoManager)
+        }
     }
 
     /// A click selects the row. ⌘-click adds or removes it; ⇧-click selects

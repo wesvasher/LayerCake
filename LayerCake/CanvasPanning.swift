@@ -100,3 +100,29 @@ struct CanvasScroll {
     /// The pointer, in the canvas view's coordinates.
     var location: CGPoint
 }
+
+/// Where a window's canvas is looking, shared by the canvas and the toolbar's zoom
+/// controls. Only views that read `viewport` redraw when it changes, so panning doesn't
+/// redraw the whole window.
+@MainActor @Observable
+final class CanvasCamera {
+    var viewport: CanvasViewport
+    /// The canvas view's size, so the zoom buttons zoom around its middle.
+    @ObservationIgnored var canvasSize: CGSize = .zero
+
+    init(viewport: CanvasViewport) {
+        self.viewport = viewport
+    }
+
+    private var middle: CGPoint { CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2) }
+
+    /// Zooms by `factor` around the middle of the canvas.
+    func zoom(by factor: CGFloat) {
+        withAnimation(.snappy(duration: 0.2)) { viewport = viewport.zoomed(by: factor, around: middle) }
+    }
+
+    /// Zooms to 100%, one point on the canvas to one on screen, around the middle.
+    func zoomToActualSize() {
+        zoom(by: 1 / viewport.zoom)
+    }
+}

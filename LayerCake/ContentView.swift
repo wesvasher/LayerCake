@@ -27,9 +27,13 @@ struct DocumentWindow: View {
         _initialLayout = State(initialValue: layout)
         _sidebarVisibility = State(initialValue: layout.showSidebar ? .all : .detailOnly)
         _showInspector = State(initialValue: layout.showInspector)
+        // Opens where the file was left.
+        _camera = State(initialValue: CanvasCamera(viewport: layout.viewport ?? CanvasViewport()))
     }
     /// What dragging on the canvas does.
     @State private var tool = CanvasTool.move
+    /// Where the canvas is looking, shared with the toolbar's zoom controls.
+    @State private var camera: CanvasCamera
     /// The middles of the window and the canvas, to centre the tool picker on the window.
     @State private var windowMidX: CGFloat = 0
     @State private var canvasMidX: CGFloat = 0
@@ -47,7 +51,7 @@ struct DocumentWindow: View {
                     document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.sidebarWidth = width }
                 }
         } detail: {
-            CanvasView(document: document, tool: $tool)
+            CanvasView(document: document, tool: $tool, camera: camera)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { canvasMidX = $0 }
                 .inspector(isPresented: $showInspector) {
                     InspectorView(document: document)
@@ -71,6 +75,10 @@ struct DocumentWindow: View {
                             .padding(.trailing, max(-shift * 2, 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
+                    // Zoom out, the zoom, zoom in and 100%, beside the add menu.
+                    ToolbarItem(placement: .primaryAction) {
+                        ZoomControls(camera: camera)
+                    }
                     // Pinned to the right of the window's top bar.
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
@@ -166,8 +174,12 @@ struct CanvasView: View {
     /// What dragging on the canvas does.
     @Binding var tool: CanvasTool
 
-    /// Where the canvas is scrolled and zoomed. Opens where the file was left.
-    @State private var viewport: CanvasViewport
+    /// Where the canvas is scrolled and zoomed, shared with the toolbar.
+    let camera: CanvasCamera
+    private var viewport: CanvasViewport {
+        get { camera.viewport }
+        nonmutating set { camera.viewport = newValue }
+    }
     /// The pan when the current middle-button drag began.
     @State private var panStart: CGSize?
     /// The artboard whose label the pointer is over.
@@ -187,11 +199,6 @@ struct CanvasView: View {
 
     private static let space = "canvas"
 
-    /// Zooms by `factor` around the middle of the canvas.
-    private func zoomStep(_ factor: CGFloat) {
-        let middle = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
-        withAnimation(.snappy(duration: 0.2)) { viewport = viewport.zoomed(by: factor, around: middle) }
-    }
 
     /// Room left around a frame zoomed to, enough for its name above it.
     static let frameZoomMargin: CGFloat = 40
@@ -210,10 +217,10 @@ struct CanvasView: View {
         return CGRect(x: left, y: 0, width: canvas.width - left, height: canvas.height)
     }
 
-    init(document: DesignDocument, tool: Binding<CanvasTool>) {
+    init(document: DesignDocument, tool: Binding<CanvasTool>, camera: CanvasCamera) {
         _document = Bindable(document)
         _tool = tool
-        _viewport = State(initialValue: document.viewState.viewport ?? CanvasViewport())
+        self.camera = camera
     }
 
     var body: some View {
@@ -257,22 +264,15 @@ struct CanvasView: View {
             // With the hand tool, dragging anywhere pans; it stays on until another tool is picked.
             .overlay {
                 if tool == .hand {
-                    HandToolLayer(viewport: $viewport)
+                    HandToolLayer(viewport: Binding(get: { camera.viewport }, set: { camera.viewport = $0 }))
                 }
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                canvasSize = $0
+                camera.canvasSize = $0
+            }
             // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
             .contentShape(Rectangle())
-            .overlay(alignment: .bottomTrailing) {
-                Text(viewport.zoom, format: .percent.precision(.fractionLength(0)))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(10)
-                    .allowsHitTesting(false)
-            }
             // Layers float over the canvas's left edge, whichever sidebars are showing.
             .overlay(alignment: .topLeading) {
                 LayersPanel(document: document)
@@ -284,11 +284,15 @@ struct CanvasView: View {
             .coordinateSpace(.named(Self.space))
             // View → Zoom In (⌘+) and Zoom Out (⌘−), and the same keys pressed directly,
             // ⌘= included so + works without ⇧.
-            .focusedSceneValue(\.canvasZoom, CanvasZoomAction(zoom: zoomStep))
+            .focusedSceneValue(\.canvasZoom, CanvasZoomAction(zoom: camera.zoom(by:), actualSize: camera.zoomToActualSize))
             .background {
                 KeyDownReader { event in
+                    if CanvasZoomAction.isActualSizeKey(event) {
+                        camera.zoomToActualSize()
+                        return true
+                    }
                     guard let factor = CanvasZoomAction.factor(for: event) else { return false }
-                    zoomStep(factor)
+                    camera.zoom(by: factor)
                     return true
                 }
             }
@@ -1290,6 +1294,34 @@ struct ToolPicker: View {
     }
 
     static let maxShift: CGFloat = 300
+}
+
+/// The toolbar's zoom controls: zoom out, the zoom as a percentage, zoom in, and 1:1
+/// for 100%. Each button is off once it has nothing left to do.
+struct ZoomControls: View {
+    let camera: CanvasCamera
+
+    var body: some View {
+        let zoom = camera.viewport.zoom
+        HStack(spacing: 0) {
+            Button("Zoom Out", systemImage: "minus.magnifyingglass") { camera.zoom(by: 1 / CanvasZoomAction.step) }
+                .disabled(zoom <= CanvasViewport.zoomRange.lowerBound)
+                .help("Zoom Out (⌘−)")
+            Text(zoom, format: .percent.precision(.fractionLength(0)))
+                .monospacedDigit()
+                .frame(minWidth: 44)
+                .help("Zoom")
+            Button("Zoom In", systemImage: "plus.magnifyingglass") { camera.zoom(by: CanvasZoomAction.step) }
+                .disabled(zoom >= CanvasViewport.zoomRange.upperBound)
+                .help("Zoom In (⌘+)")
+            Button { camera.zoomToActualSize() } label: {
+                Text("1:1").monospacedDigit()
+            }
+            .disabled(abs(zoom - 1) < 0.0001)
+            .help("Actual Size, 100% (⌘0)")
+        }
+        .labelStyle(.iconOnly)
+    }
 }
 
 /// The hand tool, over the whole canvas: dragging anywhere pans the view, with an open

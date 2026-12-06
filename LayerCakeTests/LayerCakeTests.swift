@@ -1519,6 +1519,48 @@ struct LooseShapeTests {
     }
 }
 
+@MainActor
+struct DeleteTests {
+    /// Background Card, Circle and Star, the last two in a group.
+    private func makeDocument() throws -> (DesignDocument, [Layer.ID], LayerGroup.ID) {
+        var artboard = Artboard.sample
+        artboard.layers.append(Layer(name: "Star", kind: .rectangle,
+                                     frame: CGRect(x: 600, y: 40, width: 50, height: 50), fill: .yellow))
+        let document = DesignDocument(artboards: [artboard])
+        let ids = artboard.layers.map(\.id)
+        let group = try #require(document.group([ids[1], ids[2]], undoManager: nil))
+        return (document, ids, group)
+    }
+
+    @Test func deletingAShapeTakesOnlyItAndUndoBringsItBack() throws {
+        let (document, ids, _) = try makeDocument()
+        let before = document.artboards[0]
+        let undo = UndoManager()
+        document.selectedItemIDs = [ids[0], ids[1]]
+        document.delete([ids[0]], undoManager: undo)
+        #expect(document.artboards[0].layers.map(\.id) == [ids[1], ids[2]])
+        // What's left of the selection stays selected.
+        #expect(document.selectedItemIDs == [ids[1]])
+        undo.undo()
+        #expect(document.artboards[0] == before)
+    }
+
+    @Test func deletingAGroupTakesEverythingInIt() throws {
+        let (document, ids, group) = try makeDocument()
+        document.delete([group], undoManager: nil)
+        #expect(document.artboards[0].layers.map(\.id) == [ids[0]])
+        #expect(document.artboards[0].groups.isEmpty)
+    }
+
+    @Test func deletingEverythingInAGroupDropsTheGroup() throws {
+        let (document, ids, _) = try makeDocument()
+        document.delete([ids[1], ids[2]], undoManager: nil)
+        #expect(document.artboards[0].layers.map(\.id) == [ids[0]])
+        #expect(document.artboards[0].groups.isEmpty)
+        #expect(document.selection == nil)
+    }
+}
+
 /// A settings store of its own, so tests don't touch the app's.
 private func scratchSettings() -> UserDefaults {
     let name = "LayerCakeTests.\(UUID().uuidString)"
@@ -1843,6 +1885,20 @@ struct ZoomToolTests {
         let group = try #require(document.group([card, circle], undoManager: nil))
         document.zoom(toItem: group)
         #expect(document.canvasZoom?.rect == CGRect(x: 140, y: 160, width: 540, height: 380))
+    }
+
+    @MainActor @Test func actualSizeZoomsTo100PercentAroundTheMiddle() {
+        let camera = CanvasCamera(viewport: CanvasViewport(pan: CGSize(width: 100, height: 50), zoom: 0.5))
+        camera.canvasSize = CGSize(width: 800, height: 600)
+        let middle = CGPoint(x: 400, y: 300)
+        let before = camera.viewport.canvasPoint(for: middle)
+        camera.zoomToActualSize()
+        #expect(camera.viewport.zoom == 1)
+        // What was in the middle stays there.
+        let after = camera.viewport.canvasPoint(for: middle)
+        #expect(abs(after.x - before.x) < 0.001 && abs(after.y - before.y) < 0.001)
+        camera.zoom(by: 2)
+        #expect(camera.viewport.zoom == 2)
     }
 
     @Test func commandPlusAndMinusZoomInAndOut() {

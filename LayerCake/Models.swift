@@ -773,6 +773,21 @@ final class DesignDocument {
         }
     }
 
+    /// Deletes shapes and groups, groups with everything in them, as one undo step.
+    /// A group left with nothing in it goes too. Deleted items leave the selection.
+    func delete(_ items: Set<UUID>, undoManager: UndoManager?) {
+        guard let (p, a) = locate(items: items) else { return }
+        var artboard = pages[p].artboards[a]
+        let (remaining, removed) = artboard.tree.removing(artboard.normalized(items))
+        guard !removed.isEmpty else { return }
+        artboard.setTree(remaining)
+        let actionName = items.count == 1 ? "Delete Layer" : "Delete Layers"
+        changeStructure(actionName: actionName, undoManager: undoManager) {
+            pages[p].artboards[a] = artboard
+            selectedItemIDs = selectedItemIDs.filter(artboard.contains(item:))
+        }
+    }
+
     /// Steps the selection out one level, as Escape does: each selected shape or group
     /// becomes the group it's directly in. Items already at the top level select their
     /// frame instead, and a selected frame clears the selection.

@@ -111,6 +111,8 @@ struct ResizeToFitCommand: View {
 /// Always equal, since what it does never changes.
 struct CanvasZoomAction: Equatable {
     let zoom: (CGFloat) -> Void
+    /// Zooms to 100%.
+    let actualSize: () -> Void
 
     /// Each step doubles or halves the zoom.
     static let step: CGFloat = 2
@@ -125,6 +127,12 @@ struct CanvasZoomAction: Equatable {
         return factor(forKey: event.charactersIgnoringModifiers ?? "")
     }
 
+    /// Whether a key press is ⌘0, for 100%.
+    static func isActualSizeKey(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
+            && event.charactersIgnoringModifiers == "0"
+    }
+
     static func factor(forKey key: String) -> CGFloat? {
         switch key {
         case "=", "+": step
@@ -134,7 +142,7 @@ struct CanvasZoomAction: Equatable {
     }
 }
 
-/// View → Zoom In (⌘+) and Zoom Out (⌘−) for the canvas.
+/// View → Zoom In (⌘+), Zoom Out (⌘−) and Actual Size (⌘0) for the canvas.
 struct ZoomCommands: View {
     @FocusedValue(\.canvasZoom) private var zoom
 
@@ -144,6 +152,9 @@ struct ZoomCommands: View {
             .disabled(zoom == nil)
         Button("Zoom Out") { zoom?.zoom(1 / CanvasZoomAction.step) }
             .keyboardShortcut("-")
+            .disabled(zoom == nil)
+        Button("Actual Size") { zoom?.actualSize() }
+            .keyboardShortcut("0")
             .disabled(zoom == nil)
     }
 }
