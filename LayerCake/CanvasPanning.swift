@@ -10,7 +10,8 @@ struct CanvasViewport: Equatable, Codable, Sendable {
     var pan: CGSize = .zero
     var zoom: CGFloat = 1
 
-    static let zoomRange: ClosedRange<CGFloat> = 0.1...10
+    /// From 2%, as far out as Figma goes, for large canvases, up to 1000%.
+    static let zoomRange: ClosedRange<CGFloat> = 0.02...10
     /// Zoom change per notch of a classic scroll wheel.
     static let zoomPerLine: CGFloat = 1.1
     /// Fast wheel spins report many lines at once; cap them so one flick can't jump too far.

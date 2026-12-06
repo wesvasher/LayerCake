@@ -99,6 +99,8 @@ struct CanvasNavigator: View {
     }
 
     static let height: CGFloat = 150
+    /// The view rectangle's rounded corners.
+    static let viewCornerRadius: CGFloat = 2
 
     var body: some View {
         VStack(spacing: 0) {
@@ -120,7 +122,8 @@ struct CanvasNavigator: View {
             ZStack(alignment: .topLeading) {
                 preview(map)
                 outlines(map)
-                Rectangle()
+                let shape = RoundedRectangle(cornerRadius: Self.viewCornerRadius, style: .continuous)
+                shape
                     .fill(Color.accentColor.opacity(0.1))
                     .stroke(Color.accentColor, lineWidth: 1.5)
                     .frame(width: max(viewRect.width, 4), height: max(viewRect.height, 4))
@@ -186,14 +189,11 @@ struct CanvasNavigator: View {
         }
     }
 
-    /// A small square on a corner of the view's rectangle that zooms when dragged.
+    /// An unseen spot on a corner of the view's rectangle that zooms when dragged. The
+    /// pointer turns into a resize arrow over it.
     private func cornerHandle(_ corner: Corner, map: NavigatorMap, viewRect: CGRect, visible: CGRect) -> some View {
-        Rectangle()
-            .fill(.white)
-            .stroke(Color.accentColor, lineWidth: 1)
-            .frame(width: 6, height: 6)
-            // A bigger target than the square itself.
-            .padding(4)
+        Color.clear
+            .frame(width: 16, height: 16)
             .contentShape(Rectangle())
             .pointerStyle(.frameResize(position: corner.pointerPosition))
             .position(corner.point(in: viewRect))
