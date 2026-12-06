@@ -8,7 +8,7 @@ import Foundation
 /// scroll position belong to each file alone.
 struct ViewState: Codable, Equatable, Sendable {
     var sidebarWidth: CGFloat = 400
-    var inspectorWidth: CGFloat = 260
+    var inspectorWidth: CGFloat = InspectorMetrics.width
     /// The Pages list's height in the left sidebar, above Frames.
     var pagesHeight: CGFloat = 200
     var showSidebar = true

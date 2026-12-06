@@ -1083,91 +1083,125 @@ struct InspectorView: View {
     let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
 
-    /// The layer or artboard as it was when the current middle-button scrub began.
-    @State private var scrubOriginLayer: Layer?
+    /// The frame as it was when the current middle-button scrub of its size began.
     @State private var scrubOriginArtboard: Artboard?
 
     var body: some View {
-        Form {
-            if let layer = document.selectedLayer {
-                layerSettings(layer)
-                PositionSection(document: document, items: [layer.id])
-                SizeSection(document: document, layer: layer)
-                AppearanceSection(document: document, layer: layer)
-            } else if let group = document.selectedGroupID.flatMap(document.group(withID:)) {
-                Section("Group") {
-                    TextField("Name", text: Binding(
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let layer = document.selectedLayer {
+                    layerSettings(layer)
+                    PositionSection(document: document, items: [layer.id])
+                    SizeSection(document: document, layer: layer)
+                    AppearanceSection(document: document, layer: layer)
+                    if layer.kind == .image {
+                        imageSettings(layer)
+                    } else {
+                        InspectorSection("Fill") {
+                            InspectorRow {
+                                ColorBox(color: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+                            }
+                        }
+                    }
+                } else if let group = document.selectedGroupID.flatMap(document.group(withID:)) {
+                    NameHeader(name: Binding(
                         get: { document.group(withID: group.id)?.name ?? group.name },
                         set: { document.renameGroup(group.id, to: $0, undoManager: undoManager) }
-                    ))
+                    ), detail: "Group")
+                    PositionSection(document: document, items: [group.id])
+                } else if document.selectedItemIDs.count > 1 {
+                    NameHeader(title: "\(document.selectedItemIDs.count) items selected")
+                    PositionSection(document: document, items: document.selectedItemIDs)
+                } else if let artboard = document.selectedArtboard {
+                    artboardSettings(artboard)
+                } else {
+                    NameHeader(title: "No selection", isPlaceholder: true)
                 }
-                PositionSection(document: document, items: [group.id])
-            } else if document.selectedItemIDs.count > 1 {
-                Text("\(document.selectedItemIDs.count) items selected")
-                    .foregroundStyle(.secondary)
-                PositionSection(document: document, items: document.selectedItemIDs)
-            } else if let artboard = document.selectedArtboard {
-                artboardSettings(artboard)
-            } else {
-                Text("No selection")
-                    .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
+        .scrollIndicators(.automatic)
+        .font(.system(size: InspectorMetrics.fontSize))
+        .controlSize(.small)
         // Fresh fields per selection, so a half-typed value never lands on the next one.
         .id(document.selection)
     }
 
-    @ViewBuilder
+    /// The layer's name across the top, like Figma's, with what kind of layer it is.
     private func layerSettings(_ layer: Layer) -> some View {
-        Section("Layer") {
-            TextField("Name", text: binding(layer, \.name, action: "Rename Layer", coalesce: true))
-            LabeledContent("Type", value: layer.kind.title)
-            if layer.kind == .image {
-                if let pixels = layer.imageID.flatMap({ document.images[$0] })?.pixelSize {
-                    LabeledContent("Pixels", value: "\(Int(pixels.width)) × \(Int(pixels.height))")
-                    // One point per pixel, or the size it was on a 2× or 3× screen.
-                    LabeledContent("Scale") {
-                        HStack(spacing: 4) {
-                            ForEach([(1, "1:1"), (2, "@2x"), (3, "@3x")], id: \.0) { divisor, title in
-                                Button(title) {
-                                    document.setImageSize(layer.id, divisor: CGFloat(divisor), undoManager: undoManager)
-                                }
-                                .help(divisor == 1 ? "One point per pixel" : "As a \(title) image: 1/\(divisor) of the pixel size")
-                            }
-                        }
-                        .controlSize(.small)
+        NameHeader(name: binding(layer, \.name, action: "Rename Layer", coalesce: true), detail: layer.kind.title)
+    }
+
+    /// An image's pixel size, and buttons to show it at 1, 1/2 or 1/3 of that.
+    @ViewBuilder
+    private func imageSettings(_ layer: Layer) -> some View {
+        if let pixels = layer.imageID.flatMap({ document.images[$0] })?.pixelSize {
+            InspectorSection("Image") {
+                InspectorRow {
+                    HStack(spacing: 0) {
+                        Text("px").foregroundStyle(.secondary)
+                            .frame(width: InspectorMetrics.labelSlot, alignment: .leading)
+                        Text("\(Int(pixels.width)) × \(Int(pixels.height))")
+                        Spacer(minLength: 0)
                     }
+                    .inspectorBox()
+                    .help("The image's size in pixels")
                 }
-            } else {
-                ColorPicker("Fill", selection: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+                InspectorRow {
+                    // One point per pixel, or the size it was on a 2× or 3× screen.
+                    TextButtonGroup(buttons: [(1, "1:1"), (2, "@2x"), (3, "@3x")].map { divisor, title in
+                        .init(title: title, help: divisor == 1 ? "One point per pixel" : "As a \(title) image: 1/\(divisor) of the pixel size") {
+                            document.setImageSize(layer.id, divisor: CGFloat(divisor), undoManager: undoManager)
+                        }
+                    })
+                }
             }
         }
     }
 
     @ViewBuilder
     private func artboardSettings(_ artboard: Artboard) -> some View {
-        Section("Frame") {
-            TextField("Name", text: binding(artboard, \.name, action: "Rename Frame", coalesce: true))
-            ColorPicker("Background", selection: binding(artboard, \.background, action: "Change Background", coalesce: true))
-        }
-        Section {
-            numberField("W", artboard, \.size.width, action: "Resize Frame", minimum: 1)
-            numberField("H", artboard, \.size.height, action: "Resize Frame", minimum: 1)
-        } header: {
-            HStack {
-                Text("Size")
-                Spacer()
+        NameHeader(name: binding(artboard, \.name, action: "Rename Frame", coalesce: true), detail: "Frame")
+        InspectorSection("Size") {
+            InspectorRow {
+                artboardBox("W", artboard, \.size.width)
+                artboardBox("H", artboard, \.size.height)
+            } trailing: {
                 Button {
                     document.resizeToFit(artboard.id, undoManager: undoManager)
                 } label: {
                     Image(systemName: ResizeToFitAction.systemImage)
+                        .frame(width: InspectorMetrics.iconColumn, height: InspectorMetrics.rowHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(artboard.contentBounds == nil)
                 .help("Resize to fit (⌥⇧⌘R)")
             }
         }
+        InspectorSection("Fill") {
+            InspectorRow {
+                ColorBox(color: binding(artboard, \.background, action: "Change Background", coalesce: true))
+            }
+        }
+    }
+
+    /// A frame's width or height. Typing is undone per commit; a middle-button scrub in one step.
+    private func artboardBox(_ label: String, _ artboard: Artboard, _ keyPath: WritableKeyPath<Artboard, CGFloat>) -> some View {
+        let id = artboard.id
+        let action = "Resize Frame"
+        return NumberBox(
+            label: label,
+            value: binding(artboard, keyPath, action: action),
+            minimum: 1,
+            onScrubBegan: { scrubOriginArtboard = document.artboard(withID: id) },
+            onScrubChanged: { newValue in document.updateArtboardLive(id) { $0[keyPath: keyPath] = newValue } },
+            onScrubEnded: {
+                if let original = scrubOriginArtboard {
+                    document.commitLiveEdit(from: original, actionName: action, undoManager: undoManager)
+                }
+                scrubOriginArtboard = nil
+            }
+        )
     }
 
     /// A binding that edits the live layer through the document, so each change is undoable.
@@ -1205,54 +1239,6 @@ struct InspectorView: View {
                     id, actionName: action, undoManager: undoManager,
                     coalesceKey: coalesce ? "\(action)-\(id)" : nil
                 ) { $0[keyPath: keyPath] = newValue }
-            }
-        )
-    }
-
-    /// A number field for a layer. Typing is undone per commit; a middle-button scrub is undone in one step.
-    private func numberField(
-        _ label: String,
-        _ layer: Layer,
-        _ keyPath: WritableKeyPath<Layer, CGFloat>,
-        action: String,
-        minimum: CGFloat? = nil
-    ) -> some View {
-        let id = layer.id
-        return ScrubbableNumberField(
-            label: label,
-            value: binding(layer, keyPath, action: action),
-            minimum: minimum,
-            onScrubBegan: { scrubOriginLayer = document.layer(withID: id) },
-            onScrubChanged: { newValue in document.updateLayerLive(id) { $0[keyPath: keyPath] = newValue } },
-            onScrubEnded: {
-                if let original = scrubOriginLayer {
-                    document.commitLiveEdit(from: original, actionName: action, undoManager: undoManager)
-                }
-                scrubOriginLayer = nil
-            }
-        )
-    }
-
-    /// The same as the layer number field above, for an artboard's own settings.
-    private func numberField(
-        _ label: String,
-        _ artboard: Artboard,
-        _ keyPath: WritableKeyPath<Artboard, CGFloat>,
-        action: String,
-        minimum: CGFloat? = nil
-    ) -> some View {
-        let id = artboard.id
-        return ScrubbableNumberField(
-            label: label,
-            value: binding(artboard, keyPath, action: action),
-            minimum: minimum,
-            onScrubBegan: { scrubOriginArtboard = document.artboard(withID: id) },
-            onScrubChanged: { newValue in document.updateArtboardLive(id) { $0[keyPath: keyPath] = newValue } },
-            onScrubEnded: {
-                if let original = scrubOriginArtboard {
-                    document.commitLiveEdit(from: original, actionName: action, undoManager: undoManager)
-                }
-                scrubOriginArtboard = nil
             }
         )
     }

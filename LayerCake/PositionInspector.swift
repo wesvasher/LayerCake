@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The inspector's Position section for any selection of shapes and groups, laid out like
@@ -24,9 +25,8 @@ struct PositionSection: View {
     }
 
     var body: some View {
-        Section("Position") {
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
+        InspectorSection("Position") {
+                InspectorRow {
                     IconButtonGroup(buttons: [
                         .init(symbol: "align.horizontal.left", help: "Align left") { align(.left) },
                         .init(symbol: "align.horizontal.center", help: "Align horizontal centers") { align(.centerX) },
@@ -38,11 +38,11 @@ struct PositionSection: View {
                         .init(symbol: "align.vertical.bottom", help: "Align bottom") { align(.bottom) },
                     ])
                 }
-                HStack(spacing: 8) {
+                InspectorRow {
                     positionBox("X", \.minX) { document.moveSelection(items, x: $0, y: nil, undoManager: undoManager) }
                     positionBox("Y", \.minY) { document.moveSelection(items, x: nil, y: $0, undoManager: undoManager) }
                 }
-                HStack(spacing: 8) {
+                InspectorRow {
                     angleBox
                     IconButtonGroup(buttons: [
                         .init(symbol: "rotate.right", help: "Rotate 90° right") {
@@ -56,8 +56,6 @@ struct PositionSection: View {
                         },
                     ])
                 }
-            }
-            .padding(.vertical, 4)
         }
     }
 
@@ -138,12 +136,11 @@ struct SizeSection: View {
     @State private var scrubOrigin: Layer?
 
     var body: some View {
-        Section("Size") {
-            HStack(spacing: 8) {
+        InspectorSection("Size") {
+            InspectorRow {
                 sizeBox("W", \.frame.size.width)
                 sizeBox("H", \.frame.size.height)
             }
-            .padding(.vertical, 4)
         }
     }
 
@@ -184,33 +181,28 @@ struct AppearanceSection: View {
     private var current: Layer { document.layer(withID: layer.id) ?? layer }
 
     var body: some View {
-        Section {
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
+        InspectorSection("Appearance") {
+                InspectorRow {
                     layerBox(help: "Opacity", action: "Change Opacity", suffix: "%", maximum: 100,
                              get: { $0.opacity * 100 }, set: { $0.opacity = $1 / 100 }) {
                         Image(systemName: "checkerboard.rectangle")
                     }
-                    Color.clear.frame(maxWidth: .infinity, minHeight: 28)
+                    Color.clear.frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
                 }
                 if layer.hasCorners {
                     cornerRows
                 }
+        } accessory: {
+            let hidden = current.isHidden
+            Button {
+                document.setHidden(layer.id, !hidden, undoManager: undoManager)
+            } label: {
+                Image(systemName: hidden ? "eye.slash" : "eye")
+                    .frame(width: InspectorMetrics.iconColumn, height: InspectorMetrics.rowHeight)
+                    .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
-        } header: {
-            HStack {
-                Text("Appearance")
-                Spacer()
-                let hidden = current.isHidden
-                Button {
-                    document.setHidden(layer.id, !hidden, undoManager: undoManager)
-                } label: {
-                    Image(systemName: hidden ? "eye.slash" : "eye")
-                }
-                .buttonStyle(.plain)
-                .help(hidden ? "Show" : "Hide")
-            }
+            .buttonStyle(.plain)
+            .help(hidden ? "Show" : "Hide")
         }
     }
 
@@ -220,13 +212,14 @@ struct AppearanceSection: View {
     private var cornerRows: some View {
         let shape = current
         let maximum = shape.maxCornerRadius
-        HStack(spacing: 8) {
+        InspectorRow {
             layerBox(help: "Corner radius", action: "Change Corner Radius", maximum: maximum,
                      isMixed: !shape.cornerRadii.areEqual,
                      get: { $0.cornerRadius }, set: { $0.cornerRadius = $1 }) {
                 CornerGlyph()
             }
             smoothingBox(shape)
+        } trailing: {
             ToggleIconButton(symbol: "viewfinder", isOn: shape.separateCorners,
                              help: shape.separateCorners ? "Use one radius for all corners" : "Set each corner's radius") {
                 document.updateLayer(layer.id, actionName: "Change Corner Radius", undoManager: undoManager) {
@@ -235,11 +228,11 @@ struct AppearanceSection: View {
             }
         }
         if shape.separateCorners {
-            HStack(spacing: 8) {
+            InspectorRow {
                 cornerBox(.init(x: -1, y: -1), "Top left", maximum: maximum)
                 cornerBox(.init(x: 1, y: -1), "Top right", maximum: maximum)
             }
-            HStack(spacing: 8) {
+            InspectorRow {
                 cornerBox(.init(x: -1, y: 1), "Bottom left", maximum: maximum)
                 cornerBox(.init(x: 1, y: 1), "Bottom right", maximum: maximum)
             }
@@ -268,13 +261,15 @@ struct AppearanceSection: View {
                 }
             }
         )
-        return HStack(spacing: 6) {
+        return HStack(spacing: 0) {
             Button {
                 document.updateLayer(id, actionName: shape.smoothCorners ? "Turn Off Corner Smoothing" : "Turn On Corner Smoothing",
                                      undoManager: undoManager) { $0.smoothCorners.toggle() }
             } label: {
                 Image(systemName: shape.smoothCorners ? "app.fill" : "app")
+                    .imageScale(.small)
                     .foregroundStyle(shape.smoothCorners ? Color.accentColor : .secondary)
+                    .frame(width: InspectorMetrics.labelSlot, height: InspectorMetrics.rowHeight, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -291,7 +286,7 @@ struct AppearanceSection: View {
             .labelsHidden()
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(shape.smoothCorners ? .primary : .secondary)
-            Text("%").foregroundStyle(.secondary)
+            Text("%").foregroundStyle(.secondary).padding(.leading, 2)
             Spacer(minLength: 0)
         }
         .inspectorBox()
@@ -356,14 +351,14 @@ struct CornerGlyph: View {
                     ForEach(CornerRadii.corners, id: \.self) { corner in
                         OneCorner()
                             .stroke(.secondary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
-                            .frame(width: 5, height: 5)
+                            .frame(width: 4, height: 4)
                             .rotationEffect(.degrees(Self.angle(for: corner)))
-                            .offset(x: CGFloat(corner.x) * 3.5, y: CGFloat(corner.y) * 3.5)
+                            .offset(x: CGFloat(corner.x) * 3, y: CGFloat(corner.y) * 3)
                     }
                 }
             }
         }
-        .frame(width: 12, height: 12)
+        .frame(width: 10, height: 10)
     }
 
     /// How far the top-left mark turns to face `corner`.
@@ -403,9 +398,9 @@ struct ToggleIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .foregroundStyle(isOn ? Color.accentColor : .primary)
-                .frame(width: 28, height: 28)
-                .background(isOn ? Color.accentColor.opacity(0.18) : isHovered ? Color.primary.opacity(0.1) : IconButtonGroup.fill,
-                            in: RoundedRectangle(cornerRadius: 6))
+                .frame(width: InspectorMetrics.iconColumn, height: InspectorMetrics.rowHeight)
+                .background(isOn ? Color.accentColor.opacity(0.18) : isHovered ? Color.primary.opacity(0.1) : .clear,
+                            in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -432,14 +427,20 @@ struct NumberBox: View {
     var onScrubEnded: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            if let icon {
-                icon.foregroundStyle(.secondary)
-            } else if let systemImage {
-                Image(systemName: systemImage).foregroundStyle(.secondary)
-            } else {
-                Text(label).foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            // Labels and icons sit in a fixed slot, so numbers line up down the panel.
+            Group {
+                if let icon {
+                    icon
+                } else if let systemImage {
+                    Image(systemName: systemImage)
+                } else {
+                    Text(label)
+                }
             }
+            .foregroundStyle(.secondary)
+            .imageScale(.small)
+            .frame(width: InspectorMetrics.labelSlot, alignment: .leading)
             ScrubbableNumberField(
                 label: label, value: $value, minimum: minimum, maximum: maximum, scrubs: false, isMixed: isMixed,
                 onScrubBegan: onScrubBegan, onScrubChanged: onScrubChanged, onScrubEnded: onScrubEnded
@@ -449,7 +450,7 @@ struct NumberBox: View {
             // A unit sits right after the number, so the field only takes the room it needs.
             .fixedSize(horizontal: suffix != nil, vertical: false)
             if let suffix {
-                Text(suffix).foregroundStyle(.secondary)
+                Text(suffix).foregroundStyle(.secondary).padding(.leading, 2)
                 Spacer(minLength: 0)
             }
         }
@@ -478,7 +479,7 @@ struct IconButtonGroup: View {
                 IconButton(item: item)
             }
         }
-        .background(Self.fill, in: RoundedRectangle(cornerRadius: 6))
+        .background(Self.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
     }
 
     static let fill = Color.primary.opacity(0.06)
@@ -491,9 +492,9 @@ private struct IconButton: View {
     var body: some View {
         Button(action: item.action) {
             Image(systemName: item.symbol)
-                .frame(maxWidth: .infinity, minHeight: 28)
+                .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
                 .contentShape(Rectangle())
-                .background(isHovered ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .background(isHovered ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
         }
         .buttonStyle(.plain)
         .help(item.help)
@@ -504,8 +505,185 @@ private struct IconButton: View {
 extension View {
     /// The rounded, lightly filled box the inspector's fields sit in.
     func inspectorBox() -> some View {
-        padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 28)
-            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: 6))
+        padding(.horizontal, InspectorMetrics.boxPadding)
+            .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
+            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+    }
+}
+
+/// The inspector's measurements, taken from Figma's 240-point-wide design panel: a
+/// 16-point margin, two columns of fields, a 24-point column for icon buttons at the
+/// right, 24-point-high fields 8 points apart, and 11-point text.
+enum InspectorMetrics {
+    static let width: CGFloat = 240
+    static let leadingMargin: CGFloat = 16
+    static let trailingMargin: CGFloat = 8
+    static let spacing: CGFloat = 8
+    static let rowHeight: CGFloat = 24
+    static let iconColumn: CGFloat = 24
+    static let boxRadius: CGFloat = 5
+    /// Inside a field: the space before its label, and the label's slot before the number.
+    static let boxPadding: CGFloat = 8
+    static let labelSlot: CGFloat = 16
+    static let fontSize: CGFloat = 11
+    /// A section's title sits in a band this tall, a little below the line above it.
+    static let headerHeight: CGFloat = 32
+    static let headerTop: CGFloat = 4
+    static let sectionBottom: CGFloat = 16
+}
+
+/// One section of the inspector, Figma style: a title with an optional button at the
+/// right, its rows, and a thin line underneath.
+struct InspectorSection<Content: View, Accessory: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    @ViewBuilder var accessory: Accessory
+
+    init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder accessory: () -> Accessory) {
+        self.title = title
+        self.content = content()
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: InspectorMetrics.spacing) {
+            HStack(spacing: InspectorMetrics.spacing) {
+                Text(title)
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                accessory
+            }
+            .frame(height: InspectorMetrics.headerHeight)
+            content
+        }
+        .padding(.top, InspectorMetrics.headerTop)
+        .padding(.bottom, InspectorMetrics.sectionBottom)
+        .padding(.leading, InspectorMetrics.leadingMargin)
+        .padding(.trailing, InspectorMetrics.trailingMargin)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+extension InspectorSection where Accessory == EmptyView {
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.init(title, content: content) { EmptyView() }
+    }
+}
+
+/// A row of the inspector's grid: fields sharing the width in equal columns, then the
+/// icon column at the right, empty or holding a button.
+struct InspectorRow<Content: View, Trailing: View>: View {
+    @ViewBuilder var content: Content
+    @ViewBuilder var trailing: Trailing
+
+    init(@ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.content = content()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: InspectorMetrics.spacing) {
+            HStack(spacing: InspectorMetrics.spacing) { content }
+                .frame(maxWidth: .infinity)
+            trailing.frame(width: InspectorMetrics.iconColumn, height: InspectorMetrics.rowHeight)
+        }
+    }
+}
+
+extension InspectorRow where Trailing == Color {
+    init(@ViewBuilder content: () -> Content) {
+        self.init(content: content) { Color.clear }
+    }
+}
+
+/// The top of the inspector: the selection's name, which you can edit, and what it is,
+/// like the layer name across the top of Figma's panel. Or just a title, when there's
+/// no one thing to name.
+struct NameHeader: View {
+    var name: Binding<String>? = nil
+    var title: String = ""
+    var detail: String? = nil
+    var isPlaceholder = false
+
+    var body: some View {
+        HStack(spacing: InspectorMetrics.spacing) {
+            if let name {
+                TextField("Name", text: name)
+                    .textFieldStyle(.plain)
+                    .labelsHidden()
+            } else {
+                Text(title)
+                    .foregroundStyle(isPlaceholder ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let detail {
+                Text(detail).foregroundStyle(.secondary).font(.system(size: InspectorMetrics.fontSize))
+            }
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .frame(height: 48)
+        .padding(.leading, InspectorMetrics.leadingMargin)
+        .padding(.trailing, InspectorMetrics.leadingMargin)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+/// A color in a field: a swatch you click to pick a color, and its hex code, like
+/// Figma's fill row.
+struct ColorBox: View {
+    @Binding var color: Color
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ColorPicker("Color", selection: $color, supportsOpacity: true)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 16, height: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+            Text(Self.hex(color))
+                .monospacedDigit()
+            Spacer(minLength: 0)
+            if let alpha = Self.alpha(color), alpha < 1 {
+                Text("\(Int((alpha * 100).rounded())) %").foregroundStyle(.secondary)
+            }
+        }
+        .inspectorBox()
+    }
+
+    /// The color's sRGB hex code, like D9D9D9.
+    static func hex(_ color: Color) -> String {
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return "—" }
+        func byte(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "%02X%02X%02X", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
+    }
+
+    static func alpha(_ color: Color) -> CGFloat? {
+        NSColor(color).usingColorSpace(.sRGB)?.alphaComponent
+    }
+}
+
+/// A row of text buttons sharing one box, like `IconButtonGroup` with words.
+struct TextButtonGroup: View {
+    struct Item {
+        var title: String
+        var help: String
+        var action: () -> Void
+    }
+
+    let buttons: [Item]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(buttons.indices, id: \.self) { i in
+                Button(action: buttons[i].action) {
+                    Text(buttons[i].title)
+                        .frame(maxWidth: .infinity, minHeight: InspectorMetrics.rowHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(buttons[i].help)
+            }
+        }
+        .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
     }
 }
