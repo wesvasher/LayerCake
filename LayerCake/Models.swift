@@ -733,6 +733,32 @@ final class DesignDocument {
         return added
     }
 
+    /// Adds a shape of `kind` filling `rect`, drawn with the rectangle or oval tool, on
+    /// top of everything, and selects it: on the topmost artboard under `start`, where the
+    /// drag began, or loose on the canvas. Both are in canvas points; the shape is at least
+    /// a point across.
+    @discardableResult
+    func addShape(_ kind: Layer.Kind, in rect: CGRect, startingAt start: CGPoint, undoManager: UndoManager?) -> Layer.ID? {
+        let rect = rect.standardized
+        var added: Layer.ID?
+        changeStructure(actionName: "Add \(kind.title)", undoManager: undoManager) {
+            let a = artboards.lastIndex(where: { !$0.isCanvas && $0.canvasFrame.contains(start) }) ?? canvasBoardIndex()
+            // The canvas board sits at the canvas's origin, so this works for it too.
+            let origin = artboards[a].origin
+            let layer = Layer(
+                name: Self.nextName(kind.title, existing: artboards[a].layers.map(\.name)),
+                kind: kind,
+                frame: CGRect(x: (rect.minX - origin.x).rounded(), y: (rect.minY - origin.y).rounded(),
+                              width: max(rect.width.rounded(), 1), height: max(rect.height.rounded(), 1)),
+                fill: kind.defaultFill
+            )
+            artboards[a].layers.append(layer)
+            selectedLayerID = layer.id
+            added = layer.id
+        }
+        return added
+    }
+
     /// Adds a path drawn with the pen tool as a new vector layer on top of everything and
     /// selects it: on the topmost artboard under its first point, or loose on the canvas.
     /// `subpath` is in canvas points. A path of fewer than two points adds nothing.

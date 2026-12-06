@@ -2554,3 +2554,44 @@ struct NavigatorShiftDragTests {
         #expect(CanvasNavigator.axisLocked(CGSize(width: -5, height: 12)) == CGSize(width: 0, height: 12))
     }
 }
+
+@MainActor
+struct DrawShapeToolTests {
+    @Test func drawnShapeGoesInTheArtboardWhereTheDragBegan() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let board = try #require(document.artboards.first { !$0.isCanvas })
+        let start = CGPoint(x: board.origin.x + 10, y: board.origin.y + 20)
+        // Reaches past the artboard's edge, but began inside it.
+        let rect = CGRect(x: start.x, y: start.y, width: board.size.width + 50, height: 40.4)
+
+        undo.beginUndoGrouping()
+        let id = try #require(document.addShape(.ellipse, in: rect, startingAt: start, undoManager: undo))
+        undo.endUndoGrouping()
+
+        let layer = try #require(document.layer(withID: id))
+        #expect(layer.kind == .ellipse)
+        #expect(layer.frame == CGRect(x: 10, y: 20, width: board.size.width + 50, height: 40))
+        #expect(document.artboards.first { $0.id == board.id }?.layers.last?.id == id)
+        #expect(document.selectedLayerID == id)
+        #expect(undo.undoActionName == "Add Ellipse")
+    }
+
+    @Test func drawnShapeOutsideArtboardsIsLooseOnTheCanvas() throws {
+        let document = DesignDocument()
+        let start = CGPoint(x: -900, y: -900)
+        let id = try #require(document.addShape(.rectangle, in: CGRect(origin: start, size: CGSize(width: 0.2, height: 30)),
+                                                startingAt: start, undoManager: nil))
+        let layer = try #require(document.layer(withID: id))
+        // On the canvas board, which sits at the origin, so these are canvas positions.
+        #expect(layer.frame == CGRect(x: -900, y: -900, width: 1, height: 30))
+        #expect(document.artboards.first(where: \.isCanvas)?.layers.contains { $0.id == id } == true)
+    }
+
+    @Test func toolsMakeTheirShapes() {
+        #expect(CanvasTool.rectangle.shapeKind == .rectangle)
+        #expect(CanvasTool.oval.shapeKind == .ellipse)
+        #expect(CanvasTool.frame.shapeKind == nil)
+    }
+}

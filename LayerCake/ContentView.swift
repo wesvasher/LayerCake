@@ -147,8 +147,8 @@ struct DocumentWindow: View {
         )
     }
 
-    /// V picks the move tool, H the hand and P the pen. F switches to drawing a frame, and Z to the
-    /// zoom tool; pressing either again goes back to moving. Escape puts any tool down,
+    /// V picks the move tool, H the hand and P the pen. F switches to drawing a frame, R a
+    /// rectangle, O an oval and Z to the zoom tool; pressing any of those again goes back to moving. Escape puts any tool down,
     /// or else steps out of the selection: to the shape's group, then the next group up,
     /// then the frame, then nothing.
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -183,6 +183,8 @@ struct DocumentWindow: View {
         case "h": tool = .hand
         case "f": tool = tool == .frame ? .move : .frame
         case "z": tool = tool == .zoom ? .move : .zoom
+        case "r": tool = tool == .rectangle ? .move : .rectangle
+        case "o": tool = tool == .oval ? .move : .oval
         case "p": tool = .pen
         default: return false
         }
@@ -332,8 +334,18 @@ struct CanvasView: View {
             // With the frame tool, dragging anywhere draws a new frame, even over other frames.
             .overlay {
                 if tool == .frame {
-                    FrameDrawingLayer(viewport: viewport) { rect in
+                    FrameDrawingLayer(viewport: viewport) { rect, _ in
                         document.addArtboard(at: rect, undoManager: undoManager)
+                        tool = .move
+                    }
+                }
+            }
+            // With the rectangle or oval tool, dragging anywhere draws that shape, inside the
+            // artboard where the drag began or loose on the canvas.
+            .overlay {
+                if let kind = tool.shapeKind {
+                    FrameDrawingLayer(viewport: viewport, shape: kind) { rect, start in
+                        document.addShape(kind, in: rect, startingAt: start, undoManager: undoManager)
                         tool = .move
                     }
                 }
@@ -1446,6 +1458,19 @@ enum CanvasTool {
     case hand
     /// Click and drag to draw a vector shape point by point (P).
     case pen
+    /// Drag to draw a rectangle (R).
+    case rectangle
+    /// Drag to draw an oval (O).
+    case oval
+
+    /// The kind of shape a drawing tool makes, or nil for other tools.
+    var shapeKind: Layer.Kind? {
+        switch self {
+        case .rectangle: .rectangle
+        case .oval: .ellipse
+        default: nil
+        }
+    }
 }
 
 /// The toolbar's tool switcher: move, zoom, hand and pen, as one segmented control.
@@ -1547,12 +1572,15 @@ struct ZoomToolLayer: View {
     }
 }
 
-/// Covers the canvas while the frame tool is on: the pointer is a crosshair, and dragging
-/// draws a new frame. A click without dragging makes a 100×100 frame there. Hold ⇧ for a square.
+/// Covers the canvas while the frame, rectangle or oval tool is on: the pointer is a
+/// crosshair, and dragging draws the new frame or shape, showing its outline and size. A
+/// click without dragging makes a 100×100 one there. Hold ⇧ for a square or circle.
 struct FrameDrawingLayer: View {
     let viewport: CanvasViewport
-    /// The new frame's rectangle, in canvas points.
-    let onDraw: (CGRect) -> Void
+    /// The shape being drawn, for its outline, or nil for a frame.
+    var shape: Layer.Kind? = nil
+    /// The new frame's or shape's rectangle, and where the drag began, in canvas points.
+    let onDraw: (CGRect, CGPoint) -> Void
 
     @State private var start: CGPoint?
     @State private var current: CGPoint?
@@ -1576,16 +1604,14 @@ struct FrameDrawingLayer: View {
                                                    square: NSEvent.modifierFlags.contains(.shift))
                         start = nil
                         current = nil
-                        onDraw(Self.canvasRect(for: rect, viewport: viewport))
+                        onDraw(Self.canvasRect(for: rect, viewport: viewport), viewport.canvasPoint(for: value.startLocation))
                     }
             )
             .overlay(alignment: .topLeading) {
                 if let start, let current {
                     let rect = Self.screenRect(from: start, to: current, square: NSEvent.modifierFlags.contains(.shift))
                     let size = Self.canvasRect(for: rect, viewport: viewport).size
-                    Rectangle()
-                        .fill(Color.frameHighlight.opacity(0.06))
-                        .strokeBorder(Color.frameHighlight, lineWidth: 1)
+                    outline
                         .frame(width: rect.width, height: rect.height)
                         .overlay(alignment: .bottom) {
                             Text("\(Int(size.width)) × \(Int(size.height))")
@@ -1601,6 +1627,20 @@ struct FrameDrawingLayer: View {
                         .allowsHitTesting(false)
                 }
             }
+    }
+
+    /// What's drawn while dragging: an oval for the oval tool, else a rectangle.
+    @ViewBuilder
+    private var outline: some View {
+        if shape == .ellipse {
+            Ellipse()
+                .fill(Color.frameHighlight.opacity(0.06))
+                .strokeBorder(Color.frameHighlight, lineWidth: 1)
+        } else {
+            Rectangle()
+                .fill(Color.frameHighlight.opacity(0.06))
+                .strokeBorder(Color.frameHighlight, lineWidth: 1)
+        }
     }
 
     /// The rectangle between two screen points; with `square`, its shorter side grows to match.
