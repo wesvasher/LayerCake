@@ -16,20 +16,16 @@ extension View {
     }
 }
 
-extension View {
-    /// Shows a floating panel, or slides it off toward `edge` and fades it out. A hidden
-    /// panel stays in place, unseen and untouchable, so it keeps its state.
-    func panelVisibility(_ isShown: Bool, edge: HorizontalEdge) -> some View {
-        let away = FloatingPanel.width / 3 * (edge == .leading ? -1 : 1)
-        return opacity(isShown ? 1 : 0)
-            .offset(x: isShown ? 0 : away)
-            .allowsHitTesting(isShown)
-            .accessibilityHidden(!isShown)
-    }
-}
-
 enum FloatingPanel {
     static let width: CGFloat = 240
+    /// How long a panel takes to collapse or open.
+    static let animation = Animation.snappy(duration: 0.2)
+
+    /// What ⌘. does: collapses both panels if either is open, and opens both when both
+    /// are collapsed. Returns whether both should now be collapsed.
+    static func collapseAll(layersCollapsed: Bool, designCollapsed: Bool) -> Bool {
+        !layersCollapsed || !designCollapsed
+    }
     static let cornerRadius: CGFloat = 10
     /// The gap between a panel and the canvas's edges.
     static let inset: CGFloat = 8
@@ -43,7 +39,7 @@ struct PanelCollapseButton: View {
 
     var body: some View {
         Button {
-            withAnimation(.snappy(duration: 0.2)) { isCollapsed.toggle() }
+            withAnimation(FloatingPanel.animation) { isCollapsed.toggle() }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
@@ -68,12 +64,7 @@ struct PanelCollapseButton: View {
 struct DesignPanel: View {
     let document: DesignDocument
     /// Collapsed to its title bar. Saved with the file, and the default for new files.
-    @State private var isCollapsed: Bool
-
-    init(document: DesignDocument) {
-        self.document = document
-        _isCollapsed = State(initialValue: document.viewState.designPanelCollapsed)
-    }
+    @Binding var isCollapsed: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -84,8 +75,6 @@ struct DesignPanel: View {
             }
         }
         .floatingPanel(width: FloatingPanel.width, isCollapsed: isCollapsed)
-        .onChange(of: isCollapsed) { _, collapsed in
-            document.updateViewState(makeDefault: true) { $0.designPanelCollapsed = collapsed }
-        }
     }
 }
+

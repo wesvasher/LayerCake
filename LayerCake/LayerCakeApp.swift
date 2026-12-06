@@ -159,22 +159,23 @@ struct ZoomCommands: View {
     }
 }
 
-/// What View → Hide/Show Panels does. Compared by whether the panels are showing,
+/// What View → Collapse/Expand Panels does. Compared by whether a panel is open,
 /// so the menu title updates.
 struct TogglePanelsAction: Equatable {
-    let shown: Bool
+    let anyOpen: Bool
     let perform: () -> Void
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.shown == rhs.shown }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.anyOpen == rhs.anyOpen }
 }
 
-/// View → Hide Panels / Show Panels (⌘.): the floating Layers and Design panels together.
-/// The Pages and Frames sidebar has its own button in the top bar.
+/// View → Collapse Panels / Expand Panels (⌘.): collapses the floating Layers and Design
+/// panels if either is open, and opens both when both are collapsed. The Pages and
+/// Frames sidebar has its own button in the top bar.
 struct TogglePanelsCommand: View {
     @FocusedValue(\.togglePanels) private var toggle
 
     var body: some View {
-        Button(toggle?.shown == false ? "Show Panels" : "Hide Panels") { toggle?.perform() }
+        Button(toggle?.anyOpen == false ? "Expand Panels" : "Collapse Panels") { toggle?.perform() }
             .keyboardShortcut(".")
             .disabled(toggle == nil)
     }

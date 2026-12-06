@@ -4,11 +4,12 @@ import SwiftUI
 /// listing the layers in the focused frame: the selected frame, or the one holding the
 /// selection, or else the page's first frame. Groups show as folders that open and close.
 /// Click its title bar to collapse it down to just the title bar, and again to open it.
-/// It stays over the canvas when the sidebar is hidden; ⌘. hides it with the Design panel.
+/// It's always over the canvas, whether or not the sidebar shows; ⌘. collapses and
+/// opens it together with the Design panel.
 struct LayersPanel: View {
     @Bindable var document: DesignDocument
     /// Collapsed to its title bar. Saved with the file, and the default for new files.
-    @State private var isCollapsed: Bool
+    @Binding var isCollapsed: Bool
     /// The groups whose folders are open.
     @State private var expandedGroups: Set<LayerGroup.ID> = []
     @State private var hoveredRow: UUID?
@@ -31,9 +32,9 @@ struct LayersPanel: View {
 
     static let width = FloatingPanel.width
 
-    init(document: DesignDocument) {
+    init(document: DesignDocument, isCollapsed: Binding<Bool>) {
         _document = Bindable(document)
-        _isCollapsed = State(initialValue: document.viewState.layersPanelCollapsed)
+        _isCollapsed = isCollapsed
     }
 
     var body: some View {
@@ -49,9 +50,6 @@ struct LayersPanel: View {
             }
         }
         .floatingPanel(width: Self.width, isCollapsed: isCollapsed)
-        .onChange(of: isCollapsed) { _, collapsed in
-            document.updateViewState(makeDefault: true) { $0.layersPanelCollapsed = collapsed }
-        }
         .onChange(of: document.layerReveal) { _, reveal in
             if let reveal { show(reveal) }
         }

@@ -1638,12 +1638,22 @@ struct ViewStateTests {
         let document = DesignDocument.untitled(settings: settings)
         let saved = document.file
         // Changed after the last save, with nothing else edited.
-        document.updateViewState(makeDefault: false) { $0.showPanels = false }
+        document.updateViewState(makeDefault: false) { $0.designPanelCollapsed = true }
         document.rememberViewState()
 
         let reopened = DesignDocument.untitled(settings: settings)
         reopened.load(saved)
-        #expect(reopened.viewState.showPanels == false)
+        #expect(reopened.viewState.designPanelCollapsed)
+    }
+
+    @Test func commandPeriodCollapsesAnOpenPanelThenOpensBoth() {
+        // One open, one collapsed: ⌘. collapses both...
+        #expect(FloatingPanel.collapseAll(layersCollapsed: true, designCollapsed: false))
+        #expect(FloatingPanel.collapseAll(layersCollapsed: false, designCollapsed: true))
+        // ...both open: both collapse...
+        #expect(FloatingPanel.collapseAll(layersCollapsed: false, designCollapsed: false))
+        // ...and both collapsed: both open.
+        #expect(!FloatingPanel.collapseAll(layersCollapsed: true, designCollapsed: true))
     }
 
     @Test func olderFilesOpenWithTheDefaultLayout() throws {
@@ -1655,7 +1665,7 @@ struct ViewStateTests {
         #expect(document.viewState.sidebarWidth == 280)
         // A layout saved before a setting existed still reads.
         let partial = try JSONDecoder().decode(ViewState.self, from: Data(#"{"sidebarWidth":150}"#.utf8))
-        #expect(partial.sidebarWidth == 150 && partial.showPanels == ViewState().showPanels)
+        #expect(partial.sidebarWidth == 150 && partial.designPanelCollapsed == ViewState().designPanelCollapsed)
     }
 }
 

@@ -18,8 +18,9 @@ struct ContentView: View {
 struct DocumentWindow: View {
     let document: DesignDocument
     @State private var sidebarVisibility: NavigationSplitViewVisibility
-    /// Whether the floating Layers and Design panels show.
-    @State private var showPanels: Bool
+    /// The floating Layers and Design panels, each open or collapsed to its title bar.
+    @State private var layersCollapsed: Bool
+    @State private var designCollapsed: Bool
     /// The layout the window opened with, for the sidebar's starting width.
     @State private var initialLayout: ViewState
 
@@ -28,7 +29,8 @@ struct DocumentWindow: View {
         let layout = document.viewState
         _initialLayout = State(initialValue: layout)
         _sidebarVisibility = State(initialValue: layout.showSidebar ? .all : .detailOnly)
-        _showPanels = State(initialValue: layout.showPanels)
+        _layersCollapsed = State(initialValue: layout.layersPanelCollapsed)
+        _designCollapsed = State(initialValue: layout.designPanelCollapsed)
         // Opens where the file was left.
         _camera = State(initialValue: CanvasCamera(viewport: layout.viewport ?? CanvasViewport()))
     }
@@ -53,7 +55,8 @@ struct DocumentWindow: View {
                     document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.sidebarWidth = width }
                 }
         } detail: {
-            CanvasView(document: document, tool: $tool, camera: camera, showPanels: showPanels)
+            CanvasView(document: document, tool: $tool, camera: camera,
+                       layersCollapsed: $layersCollapsed, designCollapsed: $designCollapsed)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { canvasMidX = $0 }
                 .toolbar {
                     // In the middle of the window's top bar. The toolbar centres it over the
@@ -104,18 +107,22 @@ struct DocumentWindow: View {
         .onChange(of: sidebarVisibility) { _, visibility in
             document.updateViewState(makeDefault: true) { $0.showSidebar = visibility != .detailOnly }
         }
-        .onChange(of: showPanels) { _, shown in
-            document.updateViewState(makeDefault: true) { $0.showPanels = shown }
-        }
-        // ⌘-clicking a shape reveals it in Layers, so bring the panels back if they're hidden.
-        .onChange(of: document.layerReveal) { _, reveal in
-            if reveal != nil, !showPanels { withAnimation(.snappy(duration: 0.2)) { showPanels = true } }
-        }
-        // View → Hide/Show Panels (⌘.): the Layers and Design panels. The sidebar has
-        // its own button in the top bar.
-        .focusedSceneValue(\.togglePanels, TogglePanelsAction(shown: showPanels) {
-            withAnimation(.snappy(duration: 0.2)) { showPanels.toggle() }
+        // View → Collapse/Expand Panels (⌘.): the Layers and Design panels. The sidebar
+        // has its own button in the top bar.
+        .focusedSceneValue(\.togglePanels, TogglePanelsAction(anyOpen: !layersCollapsed || !designCollapsed) {
+            let collapse = FloatingPanel.collapseAll(layersCollapsed: layersCollapsed, designCollapsed: designCollapsed)
+            withAnimation(FloatingPanel.animation) {
+                layersCollapsed = collapse
+                designCollapsed = collapse
+            }
         })
+        // Saved with the file, and as the default for new files.
+        .onChange(of: layersCollapsed) { _, collapsed in
+            document.updateViewState(makeDefault: true) { $0.layersPanelCollapsed = collapsed }
+        }
+        .onChange(of: designCollapsed) { _, collapsed in
+            document.updateViewState(makeDefault: true) { $0.designPanelCollapsed = collapsed }
+        }
     }
 
     private var selectionActions: SelectionActions? {
@@ -181,9 +188,10 @@ struct CanvasView: View {
     @State private var shapeMove: ShapeMove?
     /// The canvas view's size, for fitting a zoomed-to rectangle.
     @State private var canvasSize: CGSize = .zero
-    /// Whether the floating Layers and Design panels show.
-    let showPanels: Bool
-    /// Where the floating panels sit, so canvas scrolling leaves them alone. Null while hidden.
+    /// The floating panels, each open or collapsed to its title bar.
+    @Binding var layersCollapsed: Bool
+    @Binding var designCollapsed: Bool
+    /// Where the floating panels sit, so canvas scrolling leaves them alone.
     @State private var layersPanelFrame = CGRect.null
     @State private var designPanelFrame = CGRect.null
     @Environment(\.undoManager) private var undoManager
@@ -196,12 +204,8 @@ struct CanvasView: View {
 
     /// The canvas not covered by the open panels, in the canvas view's points.
     private var visibleCanvas: CGRect {
-        Self.visibleArea(canvas: canvasSize, layersPanel: shownPanelFrame(layersPanelFrame),
-                         designPanel: shownPanelFrame(designPanelFrame))
+        Self.visibleArea(canvas: canvasSize, layersPanel: layersPanelFrame, designPanel: designPanelFrame)
     }
-
-    /// A panel's frame, or null while the panels are hidden.
-    private func shownPanelFrame(_ frame: CGRect) -> CGRect { showPanels ? frame : .null }
 
     /// The part of a canvas of size `canvas` between the Layers panel on the left and
     /// the Design panel on the right. A panel collapsed to its title bar covers too
@@ -213,11 +217,13 @@ struct CanvasView: View {
         return CGRect(x: left, y: 0, width: right - left, height: canvas.height)
     }
 
-    init(document: DesignDocument, tool: Binding<CanvasTool>, camera: CanvasCamera, showPanels: Bool) {
+    init(document: DesignDocument, tool: Binding<CanvasTool>, camera: CanvasCamera,
+         layersCollapsed: Binding<Bool>, designCollapsed: Binding<Bool>) {
         _document = Bindable(document)
         _tool = tool
         self.camera = camera
-        self.showPanels = showPanels
+        _layersCollapsed = layersCollapsed
+        _designCollapsed = designCollapsed
     }
 
     var body: some View {
@@ -270,24 +276,21 @@ struct CanvasView: View {
             }
             // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
             .contentShape(Rectangle())
-            // Layers float over the canvas's left edge and Design over its right, whether or
-            // not the sidebar shows. Hidden ones stay in place, unseen, so a reveal still
-            // reaches the Layers list as they come back.
+            // Layers float over the canvas's left edge and Design over its right, always,
+            // whether or not the sidebar shows.
             .overlay(alignment: .topLeading) {
-                LayersPanel(document: document)
+                LayersPanel(document: document, isCollapsed: $layersCollapsed)
                     .padding(FloatingPanel.inset)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
                         layersPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
                     }
-                    .panelVisibility(showPanels, edge: .leading)
             }
             .overlay(alignment: .topTrailing) {
-                DesignPanel(document: document)
+                DesignPanel(document: document, isCollapsed: $designCollapsed)
                     .padding(FloatingPanel.inset)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
                         designPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
                     }
-                    .panelVisibility(showPanels, edge: .trailing)
             }
             .coordinateSpace(.named(Self.space))
             // View → Zoom In (⌘+) and Zoom Out (⌘−), and the same keys pressed directly,
@@ -336,7 +339,7 @@ struct CanvasView: View {
                         viewport = viewport.zoomed(by: 1 + magnification, around: location)
                     },
                     // Scrolling in a panel shouldn't move the canvas.
-                    ignoredRects: [shownPanelFrame(layersPanelFrame), shownPanelFrame(designPanelFrame)]
+                    ignoredRects: [layersPanelFrame, designPanelFrame]
                 )
             }
     }
