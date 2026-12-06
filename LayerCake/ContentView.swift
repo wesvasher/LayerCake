@@ -187,6 +187,12 @@ struct CanvasView: View {
 
     private static let space = "canvas"
 
+    /// Zooms by `factor` around the middle of the canvas.
+    private func zoomStep(_ factor: CGFloat) {
+        let middle = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+        withAnimation(.snappy(duration: 0.2)) { viewport = viewport.zoomed(by: factor, around: middle) }
+    }
+
     /// Room left around a frame zoomed to, enough for its name above it.
     static let frameZoomMargin: CGFloat = 40
 
@@ -276,6 +282,16 @@ struct CanvasView: View {
                     }
             }
             .coordinateSpace(.named(Self.space))
+            // View → Zoom In (⌘+) and Zoom Out (⌘−), and the same keys pressed directly,
+            // ⌘= included so + works without ⇧.
+            .focusedSceneValue(\.canvasZoom, CanvasZoomAction(zoom: zoomStep))
+            .background {
+                KeyDownReader { event in
+                    guard let factor = CanvasZoomAction.factor(for: event) else { return false }
+                    zoomStep(factor)
+                    return true
+                }
+            }
             // Picking a frame in the Layers panel's menu zooms to fit it, clear of the panel.
             .onChange(of: document.frameZoom) { _, request in
                 guard let request, let artboard = document.artboard(withID: request.artboard) else { return }

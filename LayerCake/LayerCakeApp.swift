@@ -28,6 +28,8 @@ struct LayerCakeApp: App {
             }
             CommandGroup(after: .sidebar) {
                 ToggleSidebarsCommand()
+                Divider()
+                ZoomCommands()
             }
         }
 
@@ -43,6 +45,8 @@ extension FocusedValues {
     @Entry var selectionActions: SelectionActions?
     /// Resizes the focused window's selected frame to fit its contents; nil when no frame is selected.
     @Entry var resizeToFit: ResizeToFitAction?
+    /// Zooms the focused window's canvas in or out.
+    @Entry var canvasZoom: CanvasZoomAction?
     /// Hides or shows both sidebars in the focused window.
     @Entry var toggleSidebars: ToggleSidebarsAction?
 }
@@ -100,6 +104,47 @@ struct ResizeToFitCommand: View {
         Button("Resize to Fit") { action?.perform() }
             .keyboardShortcut("r", modifiers: [.command, .shift, .option])
             .disabled(action == nil)
+    }
+}
+
+/// What View → Zoom In and Zoom Out do: zoom the canvas by a factor around its middle.
+/// Always equal, since what it does never changes.
+struct CanvasZoomAction: Equatable {
+    let zoom: (CGFloat) -> Void
+
+    /// Each step doubles or halves the zoom.
+    static let step: CGFloat = 2
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+
+    /// The zoom factor for a key press: ⌘+ or ⌘= in, ⌘− out, on the main keys or the
+    /// keypad; nil for anything else.
+    static func factor(for event: NSEvent) -> CGFloat? {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard flags == .command || flags == [.command, .shift] else { return nil }
+        return factor(forKey: event.charactersIgnoringModifiers ?? "")
+    }
+
+    static func factor(forKey key: String) -> CGFloat? {
+        switch key {
+        case "=", "+": step
+        case "-", "_": 1 / step
+        default: nil
+        }
+    }
+}
+
+/// View → Zoom In (⌘+) and Zoom Out (⌘−) for the canvas.
+struct ZoomCommands: View {
+    @FocusedValue(\.canvasZoom) private var zoom
+
+    var body: some View {
+        Button("Zoom In") { zoom?.zoom(CanvasZoomAction.step) }
+            .keyboardShortcut("+")
+            .disabled(zoom == nil)
+        Button("Zoom Out") { zoom?.zoom(1 / CanvasZoomAction.step) }
+            .keyboardShortcut("-")
+            .disabled(zoom == nil)
     }
 }
 

@@ -139,13 +139,30 @@ struct ImageLayerView: View {
     @AppStorage(ImageZoomStyle.storageKey) private var zoomStyle = ImageZoomStyle.sharp
     @Environment(\.displayScale) private var displayScale
 
+    /// The size to draw a picture at so that none of its `pixels` are lost on a screen of
+    /// `displayScale`: the layer's `size`, or larger on each side the picture has more
+    /// pixels than the layer has screen pixels.
+    static func drawingSize(for size: CGSize, pixels: CGSize, displayScale: CGFloat) -> CGSize {
+        let scale = max(displayScale, 1)
+        return CGSize(width: max(size.width, pixels.width / scale, 1),
+                      height: max(size.height, pixels.height / scale, 1))
+    }
+
     var body: some View {
         if let id = layer.imageID, let asset, let image = ImageCache.shared.image(id, asset: asset) {
             let ratio = asset.pixelSize.width > 0
                 ? layer.frame.width * zoom * displayScale / asset.pixelSize.width : 1
+            let size = layer.frame.size
+            let full = Self.drawingSize(for: size, pixels: asset.pixelSize, displayScale: displayScale)
+            // The canvas draws each view once at its own size and then magnifies that copy
+            // as it zooms. So the picture is drawn at no less than its own pixels and then
+            // shrunk to the layer's size: zooming in on a shrunk image still shows every pixel.
             Image(decorative: image, scale: 1)
                 .resizable()
                 .interpolation(zoomStyle.interpolation(screenPixelsPerImagePixel: ratio))
+                .frame(width: full.width, height: full.height)
+                .scaleEffect(x: size.width / full.width, y: size.height / full.height, anchor: .topLeading)
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
         } else {
             // The picture is missing or couldn't be read.
             Rectangle()

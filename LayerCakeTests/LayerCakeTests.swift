@@ -1436,6 +1436,18 @@ struct ResizeToFitTests {
 }
 
 struct ImageZoomStyleTests {
+    @Test func shrunkImagesAreDrawnAtTheirOwnResolution() {
+        // A 2000×1000-pixel @2x screenshot shrunk to 250×125 on a 2× screen is drawn at
+        // 1000×500 points, every pixel, then shrunk.
+        let shrunk = ImageLayerView.drawingSize(for: CGSize(width: 250, height: 125),
+                                                pixels: CGSize(width: 2000, height: 1000), displayScale: 2)
+        #expect(shrunk == CGSize(width: 1000, height: 500))
+        // Drawn larger than its pixels, it's drawn at the layer's size.
+        let large = ImageLayerView.drawingSize(for: CGSize(width: 3000, height: 1500),
+                                               pixels: CGSize(width: 2000, height: 1000), displayScale: 2)
+        #expect(large == CGSize(width: 3000, height: 1500))
+    }
+
     @Test func sharpPixelsOnlyWhenMagnified() {
         #expect(ImageZoomStyle.sharp.interpolation(screenPixelsPerImagePixel: 4) == .none)
         // At exactly one pixel per pixel, or shrunk, it's smoothed so it doesn't look jagged.
@@ -1756,6 +1768,19 @@ struct ZoomToolTests {
         // Picking it again zooms again.
         document.zoom(toArtboard: id)
         #expect(document.frameZoom != first)
+    }
+
+    @Test func commandPlusAndMinusZoomInAndOut() {
+        // + works with or without ⇧, on the main keys or the keypad.
+        #expect(CanvasZoomAction.factor(forKey: "=") == 2)
+        #expect(CanvasZoomAction.factor(forKey: "+") == 2)
+        #expect(CanvasZoomAction.factor(forKey: "-") == 0.5)
+        #expect(CanvasZoomAction.factor(forKey: "z") == nil)
+        // Zooming in then out lands back where it started.
+        let start = CanvasViewport(pan: CGSize(width: 30, height: -40), zoom: 1)
+        let middle = CGPoint(x: 400, y: 300)
+        let back = start.zoomed(by: 2, around: middle).zoomed(by: 0.5, around: middle)
+        #expect(back == start)
     }
 
     @Test func toolPickerCentresOnTheWindow() {
