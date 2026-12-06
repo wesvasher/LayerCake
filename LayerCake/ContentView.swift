@@ -21,6 +21,8 @@ struct DocumentWindow: View {
     /// The floating Layers and Design panels, each open or collapsed to its title bar.
     @State private var layersCollapsed: Bool
     @State private var designCollapsed: Bool
+    /// How saving the file stands, shown in the top bar.
+    @State private var saveStatus = SaveStatus.saved
     /// The layout the window opened with, for the sidebar's starting width.
     @State private var initialLayout: ViewState
 
@@ -72,6 +74,11 @@ struct DocumentWindow: View {
                             .padding(.trailing, max(-shift * 2, 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
+                    // Saved, Saving…, Edited or Not Saved, left of the zoom controls.
+                    ToolbarItem(placement: .primaryAction) {
+                        SaveStatusView(status: saveStatus)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                     // Zoom out, the zoom, zoom in and 100%, beside the add menu.
                     ToolbarItem(placement: .primaryAction) {
                         ZoomControls(camera: camera)
@@ -104,6 +111,8 @@ struct DocumentWindow: View {
             ResizeToFitAction(artboardID: id) { document.resizeToFit(id, undoManager: undoManager) }
         })
         .background { KeyDownReader(handler: handleKey) }
+        // Saves the file a second after each change.
+        .background { AutosaveReader(status: $saveStatus) }
         .onChange(of: sidebarVisibility) { _, visibility in
             document.updateViewState(makeDefault: true) { $0.showSidebar = visibility != .detailOnly }
         }
@@ -191,6 +200,7 @@ struct CanvasView: View {
     /// The floating panels, each open or collapsed to its title bar.
     @Binding var layersCollapsed: Bool
     @Binding var designCollapsed: Bool
+    @Environment(\.colorScheme) private var colorScheme
     /// Where the floating panels sit, so canvas scrolling leaves them alone.
     @State private var layersPanelFrame = CGRect.null
     @State private var designPanelFrame = CGRect.null
@@ -227,7 +237,7 @@ struct CanvasView: View {
     }
 
     var body: some View {
-        Color(nsColor: .underPageBackgroundColor)
+        CanvasBackground.color(document.currentPage.background)
             .contentShape(Rectangle())
             .onTapGesture { document.selection = nil }
             // An overlay doesn't take part in layout, so artboards can sit
@@ -396,6 +406,8 @@ struct CanvasView: View {
         return Text(artboard.name)
             .font(.system(size: 11))
             .foregroundStyle(isSelected || isHovered ? Color.frameLabelHighlight : Color.secondary)
+            // Light on a dark canvas, dark on a light one.
+            .environment(\.colorScheme, CanvasBackground.colorScheme(for: document.currentPage.background) ?? colorScheme)
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: max(artboard.size.width * viewport.zoom, 24), alignment: .leading)
@@ -1127,7 +1139,14 @@ struct InspectorView: View {
                 } else if let artboard = document.selectedArtboard {
                     artboardSettings(artboard)
                 } else {
-                    NameHeader(title: "No selection", isPlaceholder: true)
+                    // Nothing selected: the canvas itself.
+                    NameHeader(title: Artboard.canvasName, detail: document.currentPage.name)
+                    InspectorSection("Background") {
+                        CanvasBackgroundPicker(selection: Binding(
+                            get: { document.currentPage.background },
+                            set: { document.setCanvasBackground($0, undoManager: undoManager) }
+                        ))
+                    }
                 }
             }
         }

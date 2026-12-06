@@ -1971,6 +1971,45 @@ struct CornerTests {
     }
 }
 
+@MainActor
+struct CanvasBackgroundTests {
+    @Test func theCanvasColorSavesWithThePageAndUndoes() throws {
+        let undo = UndoManager()
+        let document = DesignDocument.untitled(settings: scratchSettings())
+        #expect(document.currentPage.background == nil)
+        let black = CanvasBackground.swatches[0]
+        document.setCanvasBackground(black, undoManager: undo)
+        #expect(document.currentPage.background == black)
+
+        let loaded = DesignDocument.untitled(settings: scratchSettings())
+        loaded.load(try DesignFile.decoded(from: document.file.encoded()))
+        #expect(loaded.currentPage.background == black)
+
+        undo.undo()
+        #expect(document.currentPage.background == nil)
+    }
+
+    @Test func frameNamesReadOnTheCanvas() {
+        #expect(CanvasBackground.colorScheme(for: nil) == nil)
+        #expect(CanvasBackground.colorScheme(for: CanvasBackground.swatches.first) == .dark)
+        #expect(CanvasBackground.colorScheme(for: CanvasBackground.swatches.last) == .light)
+    }
+
+    @Test func swatchesRunFromBlackToWhite() {
+        #expect(CanvasBackground.swatches.count == 12)
+        #expect(ColorBox.hex(Color(CanvasBackground.swatches.first!)) == "000000")
+        #expect(ColorBox.hex(Color(CanvasBackground.swatches.last!)) == "FFFFFF")
+    }
+
+    @Test func saveStatusFollowsTheFile() {
+        let url = URL(fileURLWithPath: "/tmp/a.layercake")
+        #expect(SaveStatus.of(fileURL: nil, isEdited: true, isSaving: false) == .neverSaved)
+        #expect(SaveStatus.of(fileURL: url, isEdited: true, isSaving: false) == .edited)
+        #expect(SaveStatus.of(fileURL: url, isEdited: true, isSaving: true) == .saving)
+        #expect(SaveStatus.of(fileURL: url, isEdited: false, isSaving: false) == .saved)
+    }
+}
+
 struct ZoomToolTests {
     @Test func aRectangleFillsTheViewCentred() {
         let viewport = CanvasViewport().fitting(CGRect(x: 100, y: 100, width: 200, height: 100), in: CGSize(width: 800, height: 600))

@@ -216,6 +216,9 @@ struct Page: Identifiable, Hashable, Codable {
     var name: String
     /// Its frames, and its canvas board (if it has loose shapes) last, drawn on top.
     var artboards: [Artboard]
+    /// The canvas color behind everything, or nil for the app's own light or dark grey.
+    /// Missing in older files.
+    var background: Color.Resolved? = nil
 
     /// Its frames, without the canvas board.
     var frames: [Artboard] { artboards.filter { !$0.isCanvas } }
@@ -498,6 +501,15 @@ final class DesignDocument {
             selection = nil
         }
         return page.id
+    }
+
+    /// Sets the current page's canvas color, or nil for the app's own grey.
+    func setCanvasBackground(_ color: Color.Resolved?, undoManager: UndoManager?) {
+        guard currentPage.background != color else { return }
+        let p = currentPageIndex
+        changeStructure(actionName: "Change Canvas Color", undoManager: undoManager) {
+            pages[p].background = color
+        }
     }
 
     func renamePage(_ id: Page.ID, to name: String, undoManager: UndoManager?) {
