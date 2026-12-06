@@ -73,7 +73,8 @@ extension CanvasViewport {
 /// The canvas navigator, fixed under the Layers panel: a small picture of the page, its
 /// artboards and the shapes loose on the canvas, and a rectangle for the part the
 /// window shows, in the window's proportions. Drag the rectangle to pan around; pressing
-/// elsewhere moves it there first. Drag a corner to zoom: the opposite corner stays put.
+/// elsewhere moves it there first. Hold ⇧ to keep the move sideways or up and down.
+/// Drag a corner to zoom: the opposite corner stays put.
 struct CanvasNavigator: View {
     let page: Page
     /// The document's pictures, for image layers in the preview.
@@ -101,6 +102,23 @@ struct CanvasNavigator: View {
     static let height: CGFloat = 150
     /// The view rectangle's rounded corners.
     static let viewCornerRadius: CGFloat = 2
+    /// How far outside the view rectangle a press still grabs it, in the navigator's points.
+    static let grabSlop: CGFloat = 4
+    /// The smallest the view rectangle can be on either side and still take corner drags.
+    static let minResizableSide: CGFloat = 24
+
+    /// A drag kept to the way it mostly goes, sideways or up and down, for ⇧.
+    static func axisLocked(_ translation: CGSize) -> CGSize {
+        abs(translation.width) >= abs(translation.height)
+            ? CGSize(width: translation.width, height: 0)
+            : CGSize(width: 0, height: translation.height)
+    }
+
+    /// Whether a view rectangle this big gets corners to resize it by. A smaller one can
+    /// only be moved.
+    static func allowsResize(_ rect: CGRect) -> Bool {
+        min(rect.width, rect.height) >= minResizableSide
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -128,9 +146,14 @@ struct CanvasNavigator: View {
                     .stroke(Color.accentColor, lineWidth: 1.5)
                     .frame(width: max(viewRect.width, 4), height: max(viewRect.height, 4))
                     .offset(x: viewRect.minX, y: viewRect.minY)
+                    // A little room around it, so a tiny box is still easy to grab.
+                    .contentShape(Rectangle().inset(by: -Self.grabSlop))
                     .pointerStyle(dragMap == nil ? .grabIdle : .grabActive)
-                ForEach(Corner.allCases, id: \.self) { corner in
-                    cornerHandle(corner, map: map, viewRect: viewRect, visible: visible)
+                // Too small and its corners would cover it, leaving nowhere to grab it to move.
+                if Self.allowsResize(viewRect) {
+                    ForEach(Corner.allCases, id: \.self) { corner in
+                        cornerHandle(corner, map: map, viewRect: viewRect, visible: visible)
+                    }
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
@@ -142,7 +165,7 @@ struct CanvasNavigator: View {
                     .onChanged { value in
                         if dragMap == nil {
                             dragMap = map
-                            if viewRect.contains(value.startLocation) {
+                            if viewRect.insetBy(dx: -Self.grabSlop, dy: -Self.grabSlop).contains(value.startLocation) {
                                 dragOrigin = visible.origin
                             } else {
                                 // Pressed outside the rectangle: centre the view there, then drag.
@@ -151,8 +174,10 @@ struct CanvasNavigator: View {
                             }
                         }
                         guard let held = dragMap, let start = dragOrigin else { return }
-                        viewport = viewport.showing(origin: CGPoint(x: start.x + value.translation.width / held.scale,
-                                                                    y: start.y + value.translation.height / held.scale))
+                        let move = NSEvent.modifierFlags.contains(.shift)
+                            ? Self.axisLocked(value.translation) : value.translation
+                        viewport = viewport.showing(origin: CGPoint(x: start.x + move.width / held.scale,
+                                                                    y: start.y + move.height / held.scale))
                     }
                     .onEnded { _ in
                         dragMap = nil

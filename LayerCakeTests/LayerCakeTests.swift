@@ -2537,3 +2537,20 @@ struct HSBColorTests {
         #expect(HSBColor.fromHex("808080", alpha: 0.4, hue: 0.7)?.alpha == 0.4)
     }
 }
+
+@MainActor
+struct NavigatorSmallBoxTests {
+    @Test func onlyABigEnoughBoxResizes() {
+        #expect(CanvasNavigator.allowsResize(CGRect(x: 0, y: 0, width: 60, height: 40)))
+        #expect(!CanvasNavigator.allowsResize(CGRect(x: 0, y: 0, width: 60, height: 10)))
+        #expect(!CanvasNavigator.allowsResize(CGRect(x: 0, y: 0, width: 4, height: 4)))
+    }
+}
+
+@MainActor
+struct NavigatorShiftDragTests {
+    @Test func shiftKeepsTheMainDirection() {
+        #expect(CanvasNavigator.axisLocked(CGSize(width: 30, height: -8)) == CGSize(width: 30, height: 0))
+        #expect(CanvasNavigator.axisLocked(CGSize(width: -5, height: 12)) == CGSize(width: 0, height: 12))
+    }
+}
