@@ -11,14 +11,16 @@ struct ContentView: View {
     }
 }
 
-/// A file's window: the sidebar, the canvas and the inspector. It opens with the
-/// file's saved layout, and every change to the layout is saved back to the file.
+/// A file's window: the Pages and Frames sidebar, and the canvas with the Layers and
+/// Design panels floating over it. It opens with the file's saved layout, and every
+/// change to the layout is saved back to the file.
 /// Changes made by hand also become the layout new files open with.
 struct DocumentWindow: View {
     let document: DesignDocument
     @State private var sidebarVisibility: NavigationSplitViewVisibility
-    @State private var showInspector: Bool
-    /// The layout the window opened with, for the panels' starting widths.
+    /// Whether the floating Layers and Design panels show.
+    @State private var showPanels: Bool
+    /// The layout the window opened with, for the sidebar's starting width.
     @State private var initialLayout: ViewState
 
     init(document: DesignDocument) {
@@ -26,7 +28,7 @@ struct DocumentWindow: View {
         let layout = document.viewState
         _initialLayout = State(initialValue: layout)
         _sidebarVisibility = State(initialValue: layout.showSidebar ? .all : .detailOnly)
-        _showInspector = State(initialValue: layout.showInspector)
+        _showPanels = State(initialValue: layout.showPanels)
         // Opens where the file was left.
         _camera = State(initialValue: CanvasCamera(viewport: layout.viewport ?? CanvasViewport()))
     }
@@ -51,16 +53,8 @@ struct DocumentWindow: View {
                     document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.sidebarWidth = width }
                 }
         } detail: {
-            CanvasView(document: document, tool: $tool, camera: camera)
+            CanvasView(document: document, tool: $tool, camera: camera, showPanels: showPanels)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { canvasMidX = $0 }
-                .inspector(isPresented: $showInspector) {
-                    InspectorView(document: document)
-                        .inspectorColumnWidth(min: 220, ideal: initialLayout.inspectorWidth)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
-                            guard width >= 220, showInspector else { return }
-                            document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.inspectorWidth = width }
-                        }
-                }
                 .toolbar {
                     // In the middle of the window's top bar. The toolbar centres it over the
                     // canvas, so it's padded on one side by twice the difference: padding,
@@ -110,12 +104,17 @@ struct DocumentWindow: View {
         .onChange(of: sidebarVisibility) { _, visibility in
             document.updateViewState(makeDefault: true) { $0.showSidebar = visibility != .detailOnly }
         }
-        .onChange(of: showInspector) { _, shown in
-            document.updateViewState(makeDefault: true) { $0.showInspector = shown }
+        .onChange(of: showPanels) { _, shown in
+            document.updateViewState(makeDefault: true) { $0.showPanels = shown }
         }
-        // View → Hide/Show Sidebars (⌘.)
-        .focusedSceneValue(\.toggleSidebars, ToggleSidebarsAction(anyShown: anySidebarShown) {
-            withAnimation { toggleSidebars() }
+        // ⌘-clicking a shape reveals it in Layers, so bring the panels back if they're hidden.
+        .onChange(of: document.layerReveal) { _, reveal in
+            if reveal != nil, !showPanels { withAnimation(.snappy(duration: 0.2)) { showPanels = true } }
+        }
+        // View → Hide/Show Panels (⌘.): the Layers and Design panels. The sidebar has
+        // its own button in the top bar.
+        .focusedSceneValue(\.togglePanels, TogglePanelsAction(shown: showPanels) {
+            withAnimation(.snappy(duration: 0.2)) { showPanels.toggle() }
         })
     }
 
@@ -155,16 +154,6 @@ struct DocumentWindow: View {
         return true
     }
 
-    private var anySidebarShown: Bool {
-        sidebarVisibility != .detailOnly || showInspector
-    }
-
-    /// Hides both sidebars if either is showing, otherwise shows both.
-    private func toggleSidebars() {
-        let show = !anySidebarShown
-        sidebarVisibility = show ? .all : .detailOnly
-        showInspector = show
-    }
 }
 
 /// An endless canvas. Middle-drag or a trackpad scroll pans; the mouse wheel or a pinch zooms.
@@ -192,8 +181,11 @@ struct CanvasView: View {
     @State private var shapeMove: ShapeMove?
     /// The canvas view's size, for fitting a zoomed-to rectangle.
     @State private var canvasSize: CGSize = .zero
-    /// Where the floating Layers panel sits, so canvas scrolling leaves it alone.
+    /// Whether the floating Layers and Design panels show.
+    let showPanels: Bool
+    /// Where the floating panels sit, so canvas scrolling leaves them alone. Null while hidden.
     @State private var layersPanelFrame = CGRect.null
+    @State private var designPanelFrame = CGRect.null
     @Environment(\.undoManager) private var undoManager
 
     private static let space = "canvas"
@@ -202,24 +194,30 @@ struct CanvasView: View {
     /// Room left around a frame zoomed to, enough for its name above it.
     static let frameZoomMargin: CGFloat = 40
 
-    /// The canvas not covered by the open Layers panel, in the canvas view's points.
+    /// The canvas not covered by the open panels, in the canvas view's points.
     private var visibleCanvas: CGRect {
-        Self.visibleArea(canvas: canvasSize, layersPanel: layersPanelFrame)
+        Self.visibleArea(canvas: canvasSize, layersPanel: shownPanelFrame(layersPanelFrame),
+                         designPanel: shownPanelFrame(designPanelFrame))
     }
 
-    /// The part of a canvas of size `canvas` to the right of the Layers panel. A panel
-    /// collapsed to its title bar covers too little to matter.
-    static func visibleArea(canvas: CGSize, layersPanel: CGRect) -> CGRect {
-        let full = CGRect(origin: .zero, size: canvas)
-        guard !layersPanel.isNull, layersPanel.height > canvas.height / 2 else { return full }
-        let left = min(layersPanel.maxX, canvas.width / 2)
-        return CGRect(x: left, y: 0, width: canvas.width - left, height: canvas.height)
+    /// A panel's frame, or null while the panels are hidden.
+    private func shownPanelFrame(_ frame: CGRect) -> CGRect { showPanels ? frame : .null }
+
+    /// The part of a canvas of size `canvas` between the Layers panel on the left and
+    /// the Design panel on the right. A panel collapsed to its title bar covers too
+    /// little to matter, and neither takes more than half the canvas.
+    static func visibleArea(canvas: CGSize, layersPanel: CGRect, designPanel: CGRect = .null) -> CGRect {
+        func isOpen(_ panel: CGRect) -> Bool { !panel.isNull && panel.height > canvas.height / 2 }
+        let left = isOpen(layersPanel) ? min(layersPanel.maxX, canvas.width / 2) : 0
+        let right = isOpen(designPanel) ? max(designPanel.minX, canvas.width / 2) : canvas.width
+        return CGRect(x: left, y: 0, width: right - left, height: canvas.height)
     }
 
-    init(document: DesignDocument, tool: Binding<CanvasTool>, camera: CanvasCamera) {
+    init(document: DesignDocument, tool: Binding<CanvasTool>, camera: CanvasCamera, showPanels: Bool) {
         _document = Bindable(document)
         _tool = tool
         self.camera = camera
+        self.showPanels = showPanels
     }
 
     var body: some View {
@@ -272,13 +270,24 @@ struct CanvasView: View {
             }
             // Keep clicks on artboards panned past the edge from reaching neighbouring panes.
             .contentShape(Rectangle())
-            // Layers float over the canvas's left edge, whichever sidebars are showing.
+            // Layers float over the canvas's left edge and Design over its right, whether or
+            // not the sidebar shows. Hidden ones stay in place, unseen, so a reveal still
+            // reaches the Layers list as they come back.
             .overlay(alignment: .topLeading) {
                 LayersPanel(document: document)
-                    .padding(8)
+                    .padding(FloatingPanel.inset)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
-                        layersPanelFrame = $0.insetBy(dx: 8, dy: 8)
+                        layersPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
                     }
+                    .panelVisibility(showPanels, edge: .leading)
+            }
+            .overlay(alignment: .topTrailing) {
+                DesignPanel(document: document)
+                    .padding(FloatingPanel.inset)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+                        designPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
+                    }
+                    .panelVisibility(showPanels, edge: .trailing)
             }
             .coordinateSpace(.named(Self.space))
             // View → Zoom In (⌘+) and Zoom Out (⌘−), and the same keys pressed directly,
@@ -326,8 +335,8 @@ struct CanvasView: View {
                     onMagnify: { magnification, location in
                         viewport = viewport.zoomed(by: 1 + magnification, around: location)
                     },
-                    // Scrolling the Layers list shouldn't move the canvas.
-                    ignoredRect: layersPanelFrame
+                    // Scrolling in a panel shouldn't move the canvas.
+                    ignoredRects: [shownPanelFrame(layersPanelFrame), shownPanelFrame(designPanelFrame)]
                 )
             }
     }

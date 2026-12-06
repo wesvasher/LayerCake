@@ -4,7 +4,7 @@ import SwiftUI
 /// listing the layers in the focused frame: the selected frame, or the one holding the
 /// selection, or else the page's first frame. Groups show as folders that open and close.
 /// Click its title bar to collapse it down to just the title bar, and again to open it.
-/// It stays over the canvas even when both sidebars are hidden.
+/// It stays over the canvas when the sidebar is hidden; ⌘. hides it with the Design panel.
 struct LayersPanel: View {
     @Bindable var document: DesignDocument
     /// Collapsed to its title bar. Saved with the file, and the default for new files.
@@ -29,7 +29,7 @@ struct LayersPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var undoManager
 
-    static let width: CGFloat = 240
+    static let width = FloatingPanel.width
 
     init(document: DesignDocument) {
         _document = Bindable(document)
@@ -48,15 +48,7 @@ struct LayersPanel: View {
                 layerList(artboard)
             }
         }
-        .frame(width: Self.width)
-        .frame(maxHeight: isCollapsed ? nil : .infinity, alignment: .top)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color(nsColor: .separatorColor))
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .floatingPanel(width: Self.width, isCollapsed: isCollapsed)
         .onChange(of: isCollapsed) { _, collapsed in
             document.updateViewState(makeDefault: true) { $0.layersPanelCollapsed = collapsed }
         }
@@ -98,24 +90,7 @@ struct LayersPanel: View {
     /// a menu button naming the frame whose layers are listed, to switch to another.
     private func titleBar(frameName: String?, isCanvas: Bool) -> some View {
         HStack(spacing: 4) {
-            Button {
-                withAnimation(.snappy(duration: 0.2)) { isCollapsed.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                    Text("Layers")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, 12)
-                .padding(.vertical, 9)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(isCollapsed ? "Show Layers" : "Collapse Layers")
+            PanelCollapseButton(title: "Layers", isCollapsed: $isCollapsed)
 
             if let frameName {
                 frameMenu(frameName, isCanvas: isCanvas)

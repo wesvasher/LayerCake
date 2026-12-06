@@ -8,12 +8,13 @@ import Foundation
 /// scroll position belong to each file alone.
 struct ViewState: Codable, Equatable, Sendable {
     var sidebarWidth: CGFloat = 400
-    var inspectorWidth: CGFloat = InspectorMetrics.width
     /// The Pages list's height in the left sidebar, above Frames.
     var pagesHeight: CGFloat = 200
     var showSidebar = true
-    var showInspector = true
+    /// Whether the floating Layers and Design panels show (⌘. hides both).
+    var showPanels = true
     var layersPanelCollapsed = false
+    var designPanelCollapsed = false
     /// Nil until the canvas has been scrolled or zoomed.
     var viewport: CanvasViewport? = nil
 
@@ -25,17 +26,17 @@ struct ViewState: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = ViewState()
         sidebarWidth = try c.decodeIfPresent(CGFloat.self, forKey: .sidebarWidth) ?? d.sidebarWidth
-        inspectorWidth = try c.decodeIfPresent(CGFloat.self, forKey: .inspectorWidth) ?? d.inspectorWidth
         pagesHeight = try c.decodeIfPresent(CGFloat.self, forKey: .pagesHeight) ?? d.pagesHeight
         showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? d.showSidebar
-        showInspector = try c.decodeIfPresent(Bool.self, forKey: .showInspector) ?? d.showInspector
+        showPanels = try c.decodeIfPresent(Bool.self, forKey: .showPanels) ?? d.showPanels
         layersPanelCollapsed = try c.decodeIfPresent(Bool.self, forKey: .layersPanelCollapsed) ?? d.layersPanelCollapsed
+        designPanelCollapsed = try c.decodeIfPresent(Bool.self, forKey: .designPanelCollapsed) ?? d.designPanelCollapsed
         viewport = try c.decodeIfPresent(CanvasViewport.self, forKey: .viewport)
     }
 
     /// The settings that carry over to new files, each copied on its own when it changes.
-    static var layoutSizes: [WritableKeyPath<ViewState, CGFloat>] { [\.sidebarWidth, \.inspectorWidth, \.pagesHeight] }
-    static var layoutSwitches: [WritableKeyPath<ViewState, Bool>] { [\.showSidebar, \.showInspector, \.layersPanelCollapsed] }
+    static var layoutSizes: [WritableKeyPath<ViewState, CGFloat>] { [\.sidebarWidth, \.pagesHeight] }
+    static var layoutSwitches: [WritableKeyPath<ViewState, Bool>] { [\.showSidebar, \.showPanels, \.layersPanelCollapsed, \.designPanelCollapsed] }
 
     /// `defaults` with whichever layout settings differ between `old` and `self` copied in.
     func copyingLayoutChanges(from old: ViewState, into defaults: ViewState) -> ViewState {

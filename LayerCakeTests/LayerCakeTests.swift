@@ -1607,18 +1607,18 @@ struct ViewStateTests {
     @Test func changesByHandBecomeTheDefaultForNewFilesOnly() {
         let settings = scratchSettings()
         let old = DesignDocument.untitled(settings: settings)
-        old.updateViewState(makeDefault: true) { $0.inspectorWidth = 310 }
-        #expect(old.viewState.inspectorWidth == 310)
+        old.updateViewState(makeDefault: true) { $0.designPanelCollapsed = true }
+        #expect(old.viewState.designPanelCollapsed)
 
         let other = DesignDocument.untitled(settings: settings)
-        #expect(other.viewState.inspectorWidth == 310)
+        #expect(other.viewState.designPanelCollapsed)
         other.updateViewState(makeDefault: true) { $0.sidebarWidth = 222 }
 
         // The first file keeps its own sidebar width; new files get both changes.
         #expect(old.viewState.sidebarWidth == ViewState().sidebarWidth)
         let new = DesignDocument.untitled(settings: settings)
         #expect(new.viewState.sidebarWidth == 222)
-        #expect(new.viewState.inspectorWidth == 310)
+        #expect(new.viewState.designPanelCollapsed)
     }
 
     @Test func measuredSizesAndZoomDontBecomeDefaults() {
@@ -1638,12 +1638,12 @@ struct ViewStateTests {
         let document = DesignDocument.untitled(settings: settings)
         let saved = document.file
         // Changed after the last save, with nothing else edited.
-        document.updateViewState(makeDefault: false) { $0.showInspector = false }
+        document.updateViewState(makeDefault: false) { $0.showPanels = false }
         document.rememberViewState()
 
         let reopened = DesignDocument.untitled(settings: settings)
         reopened.load(saved)
-        #expect(reopened.viewState.showInspector == false)
+        #expect(reopened.viewState.showPanels == false)
     }
 
     @Test func olderFilesOpenWithTheDefaultLayout() throws {
@@ -1655,7 +1655,7 @@ struct ViewStateTests {
         #expect(document.viewState.sidebarWidth == 280)
         // A layout saved before a setting existed still reads.
         let partial = try JSONDecoder().decode(ViewState.self, from: Data(#"{"sidebarWidth":150}"#.utf8))
-        #expect(partial.sidebarWidth == 150 && partial.inspectorWidth == ViewState().inspectorWidth)
+        #expect(partial.sidebarWidth == 150 && partial.showPanels == ViewState().showPanels)
     }
 }
 
@@ -1978,6 +1978,12 @@ struct ZoomToolTests {
         // A collapsed panel leaves the whole canvas.
         let collapsed = CGRect(x: 8, y: 8, width: 240, height: 36)
         #expect(CanvasView.visibleArea(canvas: canvas, layersPanel: collapsed) == CGRect(origin: .zero, size: canvas))
+        // The Design panel on the right takes its side too.
+        let design = CGRect(x: 752, y: 8, width: 240, height: 584)
+        #expect(CanvasView.visibleArea(canvas: canvas, layersPanel: panel, designPanel: design)
+                == CGRect(x: 248, y: 0, width: 504, height: 600))
+        #expect(CanvasView.visibleArea(canvas: canvas, layersPanel: .null, designPanel: design)
+                == CGRect(x: 0, y: 0, width: 752, height: 600))
 
         // An 800×600 frame at (60, 80), with 40 points kept clear each side: 672 of 800
         // wide (0.84) is tighter than 520 of 600 high (0.87), so width sets the zoom.

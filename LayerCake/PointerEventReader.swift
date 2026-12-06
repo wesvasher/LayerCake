@@ -19,9 +19,9 @@ struct PointerEventReader: NSViewRepresentable {
     /// A trackpad pinch: the change in magnification (0.1 is 10% larger) and the pointer's position.
     /// Left nil, pinches pass through untouched.
     var onMagnify: ((CGFloat, CGPoint) -> Void)? = nil
-    /// A part of the view, in its own coordinates, where scrolls, pinches and middle-button
-    /// presses are left alone, such as a panel floating over it.
-    var ignoredRect: CGRect = .null
+    /// Parts of the view, in its own coordinates, where scrolls, pinches and middle-button
+    /// presses are left alone, such as panels floating over it.
+    var ignoredRects: [CGRect] = []
 
     func makeNSView(context: Context) -> ReaderView {
         let view = ReaderView()
@@ -40,7 +40,7 @@ struct PointerEventReader: NSViewRepresentable {
         view.onDragEnded = onDragEnded
         view.onScroll = onScroll
         view.onMagnify = onMagnify
-        view.ignoredRect = ignoredRect
+        view.ignoredRects = ignoredRects
     }
 
     final class ReaderView: NSView {
@@ -50,7 +50,7 @@ struct PointerEventReader: NSViewRepresentable {
         var onDragEnded: () -> Void = {}
         var onScroll: ((CanvasScroll) -> Void)?
         var onMagnify: ((CGFloat, CGPoint) -> Void)?
-        var ignoredRect: CGRect = .null
+        var ignoredRects: [CGRect] = []
 
         private var monitor: Any?
         private var dragStart: CGPoint?
@@ -92,7 +92,7 @@ struct PointerEventReader: NSViewRepresentable {
             guard event.window === window else { return false }
             let point = convert(event.locationInWindow, from: nil)
             // Where new scrolls, pinches and presses count. A drag already under way keeps going.
-            let watched = bounds.contains(point) && !ignoredRect.contains(point)
+            let watched = bounds.contains(point) && !ignoredRects.contains { $0.contains(point) }
 
             switch event.type {
             case .scrollWheel:

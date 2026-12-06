@@ -27,7 +27,7 @@ struct LayerCakeApp: App {
                 ResizeToFitCommand()
             }
             CommandGroup(after: .sidebar) {
-                ToggleSidebarsCommand()
+                TogglePanelsCommand()
                 Divider()
                 ZoomCommands()
             }
@@ -48,7 +48,7 @@ extension FocusedValues {
     /// Zooms the focused window's canvas in or out.
     @Entry var canvasZoom: CanvasZoomAction?
     /// Hides or shows both sidebars in the focused window.
-    @Entry var toggleSidebars: ToggleSidebarsAction?
+    @Entry var togglePanels: TogglePanelsAction?
 }
 
 /// What Edit → Duplicate, Group and Ungroup do. Compared by the selection they act on,
@@ -159,21 +159,22 @@ struct ZoomCommands: View {
     }
 }
 
-/// What View → Hide/Show Sidebars does. Compared by whether a sidebar is showing,
+/// What View → Hide/Show Panels does. Compared by whether the panels are showing,
 /// so the menu title updates.
-struct ToggleSidebarsAction: Equatable {
-    let anyShown: Bool
+struct TogglePanelsAction: Equatable {
+    let shown: Bool
     let perform: () -> Void
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.anyShown == rhs.anyShown }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.shown == rhs.shown }
 }
 
-/// View → Hide Sidebars / Show Sidebars (⌘.): both the left and right sidebars at once.
-struct ToggleSidebarsCommand: View {
-    @FocusedValue(\.toggleSidebars) private var toggle
+/// View → Hide Panels / Show Panels (⌘.): the floating Layers and Design panels together.
+/// The Pages and Frames sidebar has its own button in the top bar.
+struct TogglePanelsCommand: View {
+    @FocusedValue(\.togglePanels) private var toggle
 
     var body: some View {
-        Button(toggle?.anyShown == false ? "Show Sidebars" : "Hide Sidebars") { toggle?.perform() }
+        Button(toggle?.shown == false ? "Show Panels" : "Hide Panels") { toggle?.perform() }
             .keyboardShortcut(".")
             .disabled(toggle == nil)
     }
