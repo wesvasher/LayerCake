@@ -104,7 +104,8 @@ indirect enum LayerNode: Identifiable, Hashable {
                 cornerRadii: layer.cornerRadii,
                 separateCorners: layer.separateCorners,
                 smoothCorners: layer.smoothCorners,
-                cornerSmoothing: layer.cornerSmoothing
+                cornerSmoothing: layer.cornerSmoothing,
+                vector: layer.vector
             ))
         case .group(let group, let children):
             .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),

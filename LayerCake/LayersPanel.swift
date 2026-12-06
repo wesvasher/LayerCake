@@ -277,6 +277,12 @@ struct LayersPanel: View {
             }
             document.zoom(toItem: row.id)
         }
+        if let layer = document.layer(withID: row.id), layer.kind == .vector {
+            Button("Edit Points", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
+                document.beginEditingVector(row.id)
+            }
+            .disabled(document.artboard(withID: document.focusedArtboardID ?? UUID())?.layerOrGroupLocked(row.id) ?? false)
+        }
         Divider()
         // The whole selection when the row is part of it, else just this row.
         let items = document.selectedItemIDs.contains(row.id) ? document.selectedItemIDs : [row.id]

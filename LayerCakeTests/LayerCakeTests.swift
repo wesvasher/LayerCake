@@ -2215,3 +2215,167 @@ extension DesignDocument {
         #expect(document.currentPage.contentBounds == document.currentPage.frames.first?.canvasFrame)
     }
 }
+
+@Suite struct SVGImportTests {
+    func svg(_ body: String, attributes: String = #"width="100" height="100" viewBox="0 0 100 100""#) -> ImportedVector? {
+        SVGImport.read(data: Data(#"<svg xmlns="http://www.w3.org/2000/svg" \#(attributes)>\#(body)</svg>"#.utf8), name: "Icon")
+    }
+
+    @Test func readsPathCommandsIntoPointsAndHandles() throws {
+        let subpaths = PathData.parse("M10 10 L20 10 h10 v10 C40 20 40 30 30 30 S20 40 10 30 Q0 20 10 10 Z")
+        let path = try #require(subpaths.first)
+        #expect(subpaths.count == 1 && path.isClosed)
+        #expect(path.nodes.map(\.point) == [CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 10), CGPoint(x: 30, y: 10),
+                                            CGPoint(x: 30, y: 20), CGPoint(x: 30, y: 30), CGPoint(x: 10, y: 30)])
+        // The C curve's handles land on the points either side of it.
+        #expect(path.nodes[3].handleOut == CGPoint(x: 40, y: 20) && path.nodes[4].handleIn == CGPoint(x: 40, y: 30))
+        // S mirrors the last handle through the point.
+        #expect(path.nodes[4].handleOut == CGPoint(x: 20, y: 30))
+        // The final Q curve back to the start joins the first point rather than doubling it.
+        #expect(path.nodes[0].handleIn != nil && path.nodes[5].handleOut != nil)
+    }
+
+    @Test func readsCompactNumbersAndRelativeCommands() throws {
+        let path = try #require(PathData.parse("m1-2l.5.5-1e1,0z").first)
+        #expect(path.nodes.map(\.point) == [CGPoint(x: 1, y: -2), CGPoint(x: 1.5, y: -1.5), CGPoint(x: -8.5, y: -1.5)])
+        #expect(PathData.numbers(in: "1.5.5-2e-1") == [1.5, 0.5, -0.2])
+    }
+
+    @Test func arcsBecomeCurvesThatReachTheirEnd() throws {
+        let path = try #require(PathData.parse("M0 50 A50 50 0 0 1 100 50").first)
+        let last = try #require(path.nodes.last)
+        #expect(last.point == CGPoint(x: 100, y: 50))
+        #expect(path.nodes.count == 3)
+        // Half a circle of radius 50 bulges up to y = 0.
+        let shape = VectorShape(subpaths: [path])
+        #expect(abs(shape.path.boundingRect.minY - 0) < 0.5)
+    }
+
+    @Test func importsShapesStylesAndTransforms() throws {
+        let vector = try #require(svg("""
+            <style>.accent { fill: #ff0000 }</style>
+            <g transform="translate(10 20)">
+              <rect class="accent" x="0" y="0" width="30" height="20"/>
+              <circle cx="50" cy="10" r="10" fill="none" stroke="rgb(0, 0, 255)" stroke-width="2"/>
+            </g>
+            <defs><rect x="0" y="0" width="500" height="500"/></defs>
+            """))
+        #expect(vector.name == "Icon")
+        #expect(vector.graphic.shapes.count == 2)
+        let rect = vector.graphic.shapes[0], circle = vector.graphic.shapes[1]
+        #expect(rect.fill == VectorColor(red: 1, green: 0, blue: 0) && rect.stroke == nil)
+        #expect(circle.fill == nil && circle.stroke == VectorColor(red: 0, green: 0, blue: 1) && circle.strokeWidth == 2)
+        // Moved to start at the corner: the rect began at (10, 20), the circle reaches x = 70.
+        #expect(vector.pointSize == CGSize(width: 60, height: 20))
+        #expect(rect.subpaths[0].nodes[0].point == .zero)
+    }
+
+    @Test func viewBoxScalesToTheSVGsSize() throws {
+        let vector = try #require(svg(#"<rect width="10" height="10"/>"#, attributes: #"width="200" height="200" viewBox="0 0 20 20""#))
+        #expect(vector.pointSize == CGSize(width: 100, height: 100))
+    }
+
+    @Test func gradientFillsBecomeTheirAverageColor() throws {
+        let vector = try #require(svg("""
+            <defs><linearGradient id="g"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient></defs>
+            <rect width="10" height="10" fill="url(#g)"/>
+            """))
+        #expect(vector.graphic.shapes.first?.fill == VectorColor(red: 0.5, green: 0.5, blue: 0.5))
+    }
+
+    @Test func notSVGOrNothingDrawnIsNil() {
+        #expect(SVGImport.read(data: Data("hello".utf8), name: "x") == nil)
+        #expect(svg("<g/>") == nil)
+    }
+
+    @Test func colors() {
+        #expect(SVGImport.color(from: "#0f0") == VectorColor(red: 0, green: 1, blue: 0))
+        #expect(SVGImport.color(from: "#00000080")?.alpha == 128.0 / 255)
+        #expect(SVGImport.color(from: "rgba(255, 0, 0, 0.5)") == VectorColor(red: 1, green: 0, blue: 0, alpha: 0.5))
+        #expect(SVGImport.color(from: "navy") == VectorColor(red: 0, green: 0, blue: 128.0 / 255))
+    }
+}
+
+@Suite struct VectorEditingTests {
+    /// A 100 × 100 square with straight sides.
+    let square = VectorGraphic(shapes: [VectorShape(subpaths: [VectorSubpath(nodes: [
+        VectorNode(point: CGPoint(x: 0, y: 0)), VectorNode(point: CGPoint(x: 100, y: 0)),
+        VectorNode(point: CGPoint(x: 100, y: 100)), VectorNode(point: CGPoint(x: 0, y: 100)),
+    ], isClosed: true)])], size: CGSize(width: 100, height: 100))
+
+    @Test func addingAPointOnACurveKeepsItsShape() throws {
+        let circle = VectorGraphic(shapes: [VectorShape(subpaths: [SVGImport.ellipse(center: CGPoint(x: 50, y: 50), rx: 50, ry: 50)])],
+                                   size: CGSize(width: 100, height: 100))
+        let hit = try #require(circle.nearestSegmentPoint(to: CGPoint(x: 86, y: 86), tolerance: 5))
+        let (split, ref) = try #require(circle.insertingNode(shape: hit.shape, subpath: hit.subpath, segment: hit.segment, t: hit.t))
+        #expect(split.shapes[0].subpaths[0].nodes.count == 5)
+        let new = try #require(split[ref])
+        // On the circle, and smooth through it.
+        #expect(abs(hypot(new.point.x - 50, new.point.y - 50) - 50) < 0.1)
+        #expect(new.isSmooth)
+        let before = circle.outlineBounds!, after = split.outlineBounds!
+        #expect(abs(before.width - after.width) < 0.01 && abs(before.height - after.height) < 0.01)
+    }
+
+    @Test func pointsFarFromTheOutlineAddNothing() {
+        #expect(square.nearestSegmentPoint(to: CGPoint(x: 50, y: 50), tolerance: 5) == nil)
+        #expect(square.nearestSegmentPoint(to: CGPoint(x: 50, y: 2), tolerance: 5)?.segment == 0)
+    }
+
+    @Test func deletingPointsDropsEmptySubpathsAndShapes() {
+        let one = square.removingNodes([VectorNodeRef(shape: 0, subpath: 0, node: 0)])
+        #expect(one.shapes[0].subpaths[0].nodes.count == 3)
+        let all = square.removingNodes(Set((0..<3).map { VectorNodeRef(shape: 0, subpath: 0, node: $0) }))
+        #expect(all.shapes.isEmpty)
+    }
+
+    @Test func doubleClickingAPointSwitchesBetweenCornerAndSmooth() throws {
+        let ref = VectorNodeRef(shape: 0, subpath: 0, node: 1)
+        let smooth = square.togglingSmooth(ref)
+        #expect(try #require(smooth[ref]).isSmooth)
+        let corner = smooth.togglingSmooth(ref)
+        #expect(corner[ref]?.handleIn == nil && corner[ref]?.handleOut == nil)
+    }
+
+    @Test func refittingKeepsEverythingWhereItAppears() throws {
+        var layer = Layer(name: "V", kind: .vector, frame: CGRect(x: 100, y: 100, width: 200, height: 200),
+                          fill: .black, rotation: 90, vector: square)
+        // Drag the bottom-right corner 50 further right (in the graphic's points, so 100 on the canvas).
+        let ref = VectorNodeRef(shape: 0, subpath: 0, node: 2)
+        let topLeft = layer.vector![VectorNodeRef(shape: 0, subpath: 0, node: 0)]!.point
+        func onCanvas(_ layer: Layer, _ p: CGPoint) -> CGPoint {
+            let s = layer.vectorScale
+            return CGPoint(x: layer.frame.minX + p.x * s.width, y: layer.frame.minY + p.y * s.height)
+                .rotated(by: layer.rotation, around: layer.frame.center)
+        }
+        let before = onCanvas(layer, topLeft)
+        layer.vector![ref] = layer.vector![ref]!.offset(by: CGSize(width: 50, height: 0))
+        layer.fitFrameToVector()
+        #expect(layer.vector!.size == CGSize(width: 150, height: 100))
+        #expect(layer.frame.size == CGSize(width: 300, height: 200))
+        let after = onCanvas(layer, layer.vector![VectorNodeRef(shape: 0, subpath: 0, node: 0)]!.point)
+        #expect(abs(after.x - before.x) < 0.001 && abs(after.y - before.y) < 0.001)
+    }
+
+    @MainActor @Test func importedSVGsArePlacedSavedAndEdited() throws {
+        let document = DesignDocument.untitled(settings: UserDefaults(suiteName: "VectorEditingTests")!)
+        let vector = ImportedVector(graphic: square, name: "Square")
+        let ids = document.addImports([.vector(vector)], at: CGPoint(x: 5000, y: 5000), undoManager: nil)
+        let id = try #require(ids.first)
+        let layer = try #require(document.layer(withID: id))
+        #expect(layer.kind == .vector && layer.frame == CGRect(x: 4950, y: 4950, width: 100, height: 100))
+
+        // Saved and read back.
+        let data = try JSONEncoder().encode(layer)
+        #expect(try JSONDecoder().decode(Layer.self, from: data).vector == square)
+
+        // Editing ends when something else is selected.
+        document.beginEditingVector(id)
+        #expect(document.editingVectorID == id && document.selectedLayerID == id)
+        document.selectedVectorNodes = [VectorNodeRef(shape: 0, subpath: 0, node: 0)]
+        document.deleteSelectedVectorNodes(undoManager: nil)
+        #expect(document.layer(withID: id)?.vector?.shapes[0].subpaths[0].nodes.count == 3)
+        document.selection = nil
+        #expect(document.editingVectorID == nil)
+    }
+}

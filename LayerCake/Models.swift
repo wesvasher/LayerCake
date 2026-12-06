@@ -1,12 +1,12 @@
 import SwiftUI
 
-/// A single shape or image on an artboard. Shapes are vector, drawn sharp at any zoom;
-/// images are bitmaps kept at their full resolution.
+/// A single shape, vector drawing or image on an artboard. Shapes and vectors are drawn
+/// sharp at any zoom; images are bitmaps kept at their full resolution.
 struct Layer: Identifiable, Hashable {
     enum Kind: String, CaseIterable, Codable {
-        case rectangle, ellipse, line, arrow, image
+        case rectangle, ellipse, line, arrow, vector, image
 
-        /// The kinds the Add menu makes. Images come from files instead.
+        /// The kinds the Add menu makes. Vectors and images come from files instead.
         static let shapes: [Kind] = [.rectangle, .ellipse, .line, .arrow]
 
         /// The name new shapes of this kind get, before their number.
@@ -16,6 +16,7 @@ struct Layer: Identifiable, Hashable {
             case .ellipse: "Ellipse"
             case .line: "Line"
             case .arrow: "Arrow"
+            case .vector: "Vector"
             case .image: "Image"
             }
         }
@@ -27,6 +28,7 @@ struct Layer: Identifiable, Hashable {
             case .ellipse: "circle"
             case .line: "line.diagonal"
             case .arrow: "arrow.right"
+            case .vector: "point.bottomleft.forward.to.point.topright.scurvepath"
             case .image: "photo"
             }
         }
@@ -34,7 +36,7 @@ struct Layer: Identifiable, Hashable {
         /// A new shape's size, like Figma's defaults. Lines and arrows are thin and wide.
         var defaultSize: CGSize {
             switch self {
-            case .rectangle, .ellipse, .image: CGSize(width: 100, height: 100)
+            case .rectangle, .ellipse, .vector, .image: CGSize(width: 100, height: 100)
             case .line: CGSize(width: 200, height: 2)
             case .arrow: CGSize(width: 200, height: 16)
             }
@@ -44,7 +46,7 @@ struct Layer: Identifiable, Hashable {
         var defaultFill: Color {
             switch self {
             case .rectangle, .ellipse: Color(red: 217 / 255, green: 217 / 255, blue: 217 / 255)
-            case .line, .arrow: .black
+            case .line, .arrow, .vector: .black
             case .image: .clear
             }
         }
@@ -80,6 +82,8 @@ struct Layer: Identifiable, Hashable {
     /// How smooth the corners are when `smoothCorners` is on, from 0 to 1. Kept while it's
     /// off, so turning it back on brings the same amount back.
     var cornerSmoothing: CGFloat = Layer.iOSCornerSmoothing
+    /// For a vector layer, its drawing, stretched to fill `frame`.
+    var vector: VectorGraphic? = nil
 
     /// The smoothing that looks like iOS app icons.
     static let iOSCornerSmoothing: CGFloat = 0.6
@@ -289,7 +293,64 @@ final class DesignDocument {
     var images: [UUID: ImageAsset] = [:]
     /// The page shown on the canvas. Change it with `showPage(_:)`, which also clears the selection.
     private(set) var currentPageID: Page.ID
-    var selection: Selection?
+    var selection: Selection? {
+        didSet {
+            // Selecting anything else, or nothing, finishes editing a vector's points.
+            if let editing = editingVectorID, selection != .items([editing]) { endEditingVector() }
+        }
+    }
+
+    /// The vector layer whose points are being edited on the canvas, if any.
+    private(set) var editingVectorID: Layer.ID?
+    /// The points selected while editing a vector.
+    var selectedVectorNodes: Set<VectorNodeRef> = []
+
+    /// Selects a vector layer and starts editing its points.
+    func beginEditingVector(_ id: Layer.ID) {
+        guard layer(withID: id)?.kind == .vector else { return }
+        selection = .items([id])
+        editingVectorID = id
+        selectedVectorNodes = []
+    }
+
+    /// Stops editing a vector's points; the layer stays selected.
+    func endEditingVector() {
+        editingVectorID = nil
+        selectedVectorNodes = []
+    }
+
+    /// Takes the selected points out of the vector being edited. A vector left with no
+    /// points is deleted.
+    func deleteSelectedVectorNodes(undoManager: UndoManager?) {
+        guard let id = editingVectorID, !selectedVectorNodes.isEmpty,
+              let graphic = layer(withID: id)?.vector else { return }
+        let remaining = graphic.removingNodes(selectedVectorNodes)
+        let actionName = selectedVectorNodes.count == 1 ? "Delete Point" : "Delete Points"
+        selectedVectorNodes = []
+        if remaining.shapes.isEmpty {
+            endEditingVector()
+            delete([id], undoManager: undoManager)
+            return
+        }
+        updateLayer(id, actionName: actionName, undoManager: undoManager) {
+            $0.vector = remaining
+            $0.fitFrameToVector()
+        }
+    }
+
+    /// Moves the selected points of the vector being edited by `offset`, in the layer's
+    /// own points, as one undo step.
+    func nudgeSelectedVectorNodes(by offset: CGSize, undoManager: UndoManager?) {
+        guard let id = editingVectorID, !selectedVectorNodes.isEmpty, let layer = layer(withID: id),
+              var graphic = layer.vector else { return }
+        let scale = layer.vectorScale
+        let step = CGSize(width: offset.width / scale.width, height: offset.height / scale.height)
+        for ref in selectedVectorNodes { graphic[ref] = graphic[ref]?.offset(by: step) }
+        updateLayer(id, actionName: "Move Points", undoManager: undoManager, coalesceKey: "nudgePoints") {
+            $0.vector = graphic
+            $0.fitFrameToVector()
+        }
+    }
 
     /// The current page's artboards.
     var artboards: [Artboard] {
@@ -628,24 +689,29 @@ final class DesignDocument {
     /// How far apart images dropped together are placed, down and to the right.
     static let dropCascade: CGFloat = 20
 
-    /// Places images dropped at `point` on the canvas. Over a frame they go in that frame,
-    /// on top, centred on the drop point. Over empty canvas they sit loose on the canvas,
-    /// side by side from the drop point.
-    /// Selects the last image. Returns the new image layers' IDs.
+    /// Places images dropped at `point` on the canvas. See `addImports(_:at:undoManager:)`.
     @discardableResult
     func addImages(_ imported: [ImportedImage], at point: CGPoint, undoManager: UndoManager?) -> [Layer.ID] {
+        addImports(imported.map(ImportedItem.image), at: point, undoManager: undoManager)
+    }
+
+    /// Places images and SVG drawings dropped or imported at `point` on the canvas. Over a
+    /// frame they go in that frame, on top, centred on the point. Over empty canvas they
+    /// sit loose on the canvas, side by side from the point.
+    /// Selects the last one. Returns the new layers' IDs.
+    @discardableResult
+    func addImports(_ imported: [ImportedItem], at point: CGPoint, undoManager: UndoManager?) -> [Layer.ID] {
         guard !imported.isEmpty else { return [] }
         var added: [Layer.ID] = []
-        let actionName = imported.count == 1 ? "Add Image" : "Add Images"
-        changeStructure(actionName: actionName, undoManager: undoManager) {
+        changeStructure(actionName: ImportedItem.actionName(for: imported), undoManager: undoManager) {
             // The topmost frame under the point.
             if let a = artboards.lastIndex(where: { !$0.isCanvas && $0.canvasFrame.contains(point) }) {
                 let local = CGPoint(x: point.x - artboards[a].origin.x, y: point.y - artboards[a].origin.y)
-                for (i, image) in imported.enumerated() {
+                for (i, item) in imported.enumerated() {
                     let step = CGFloat(i) * Self.dropCascade
-                    let layer = imageLayer(image, at: CGPoint(
-                        x: (local.x - image.pointSize.width / 2 + step).rounded(),
-                        y: (local.y - image.pointSize.height / 2 + step).rounded()
+                    let layer = importedLayer(item, at: CGPoint(
+                        x: (local.x - item.pointSize.width / 2 + step).rounded(),
+                        y: (local.y - item.pointSize.height / 2 + step).rounded()
                     ))
                     artboards[a].layers.append(layer)
                     added.append(layer.id)
@@ -653,13 +719,13 @@ final class DesignDocument {
             } else {
                 let gap: CGFloat = 40
                 var x = (point.x - imported[0].pointSize.width / 2).rounded()
-                for image in imported {
+                for item in imported {
                     // The canvas board sits at the canvas's origin, so these are canvas positions.
-                    let layer = imageLayer(image, at: CGPoint(x: x, y: (point.y - image.pointSize.height / 2).rounded()))
+                    let layer = importedLayer(item, at: CGPoint(x: x, y: (point.y - item.pointSize.height / 2).rounded()))
                     let c = canvasBoardIndex()
                     artboards[c].layers.append(layer)
                     added.append(layer.id)
-                    x += image.pointSize.width.rounded() + gap
+                    x += item.pointSize.width.rounded() + gap
                 }
             }
             selectedLayerID = added.last
@@ -769,6 +835,22 @@ final class DesignDocument {
         guard divisor > 0, let pixels = layer(withID: id)?.imageID.flatMap({ images[$0] })?.pixelSize else { return }
         updateLayer(id, actionName: "Resize Image", undoManager: undoManager) {
             $0.frame.size = CGSize(width: pixels.width / divisor, height: pixels.height / divisor)
+        }
+    }
+
+    /// A new layer for an imported file, its top-left corner at `origin`.
+    private func importedLayer(_ item: ImportedItem, at origin: CGPoint) -> Layer {
+        switch item {
+        case .image(let image):
+            return imageLayer(image, at: origin)
+        case .vector(let vector):
+            return Layer(
+                name: vector.name,
+                kind: .vector,
+                frame: CGRect(origin: origin, size: vector.pointSize),
+                fill: Layer.Kind.vector.defaultFill,
+                vector: vector.graphic
+            )
         }
     }
 

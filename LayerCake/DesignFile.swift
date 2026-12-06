@@ -95,7 +95,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector
     }
 
     init(from decoder: Decoder) throws {
@@ -119,7 +119,8 @@ extension Layer: Codable {
                 ?? CornerRadii(all: try c.decodeIfPresent(CGFloat.self, forKey: .cornerRadius) ?? 0),
             separateCorners: try c.decodeIfPresent(Bool.self, forKey: .separateCorners) ?? false,
             smoothCorners: try c.decodeIfPresent(Bool.self, forKey: .smoothCorners) ?? false,
-            cornerSmoothing: try c.decodeIfPresent(CGFloat.self, forKey: .cornerSmoothing) ?? Layer.iOSCornerSmoothing
+            cornerSmoothing: try c.decodeIfPresent(CGFloat.self, forKey: .cornerSmoothing) ?? Layer.iOSCornerSmoothing,
+            vector: try c.decodeIfPresent(VectorGraphic.self, forKey: .vector)
         )
     }
 
@@ -148,6 +149,7 @@ extension Layer: Codable {
         if separateCorners { try c.encode(separateCorners, forKey: .separateCorners) }
         if smoothCorners { try c.encode(smoothCorners, forKey: .smoothCorners) }
         if cornerSmoothing != Layer.iOSCornerSmoothing { try c.encode(cornerSmoothing, forKey: .cornerSmoothing) }
+        try c.encodeIfPresent(vector, forKey: .vector)
     }
 }
 

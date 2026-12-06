@@ -22,6 +22,9 @@ struct LayerCakeApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .commands {
+            CommandGroup(replacing: .importExport) {
+                ImportCommand()
+            }
             CommandGroup(after: .pasteboard) {
                 SelectionCommands()
                 ResizeToFitCommand()
@@ -49,6 +52,25 @@ extension FocusedValues {
     @Entry var canvasZoom: CanvasZoomAction?
     /// Hides or shows both sidebars in the focused window.
     @Entry var togglePanels: TogglePanelsAction?
+    /// Places images and SVG files in the focused window.
+    @Entry var importFiles: ImportAction?
+}
+
+/// What File → Import does. Always equal, since what it does never changes.
+struct ImportAction: Equatable {
+    let perform: () -> Void
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
+/// File → Import… (⇧⌘I): picks image and SVG files to place in the middle of the canvas.
+struct ImportCommand: View {
+    @FocusedValue(\.importFiles) private var action
+
+    var body: some View {
+        Button("Import…") { action?.perform() }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(action == nil)
+    }
 }
 
 /// What Edit → Duplicate, Group and Ungroup do. Compared by the selection they act on,

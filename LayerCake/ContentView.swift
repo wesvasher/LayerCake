@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     /// The design shown in this window, one per file.
@@ -110,6 +111,8 @@ struct DocumentWindow: View {
         .focusedSceneValue(\.resizeToFit, document.selectedArtboard.map(\.id).map { id in
             ResizeToFitAction(artboardID: id) { document.resizeToFit(id, undoManager: undoManager) }
         })
+        // File → Import… (⇧⌘I): images and SVGs, placed in the middle of the canvas.
+        .focusedSceneValue(\.importFiles, ImportAction(perform: importFiles))
         .background { KeyDownReader(handler: handleKey) }
         // Saves the file a second after each change.
         .background { AutosaveReader(status: $saveStatus) }
@@ -151,6 +154,11 @@ struct DocumentWindow: View {
     /// or else steps out of the selection: to the shape's group, then the next group up,
     /// then the frame, then nothing.
     private func handleKey(_ event: NSEvent) -> Bool {
+        if document.editingVectorID != nil, handleVectorEditingKey(event) { return true }
+        if event.hasNoModifiers, Self.isReturnKey(event), let layer = document.selectedLayer, layer.kind == .vector {
+            document.beginEditingVector(layer.id)
+            return true
+        }
         guard event.hasNoModifiers else { return false }
         if event.keyCode == NSEvent.escapeKeyCode {
             if tool != .move {
@@ -167,6 +175,50 @@ struct DocumentWindow: View {
         case "z": tool = tool == .zoom ? .move : .zoom
         default: return false
         }
+        return true
+    }
+
+    /// Asks for image and SVG files and places them in the middle of the canvas.
+    private func importFiles() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image, .svg]
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose images or SVG files to place on the canvas"
+        panel.prompt = "Import"
+        guard panel.runModal() == .OK else { return }
+        let items = ImportedItem.read(panel.urls)
+        if items.isEmpty {
+            NSSound.beep()
+            return
+        }
+        document.addImports(items, at: camera.visibleMiddle, undoManager: undoManager)
+    }
+
+    static func isReturnKey(_ event: NSEvent) -> Bool { event.keyCode == 36 || event.keyCode == 76 }
+
+    /// While a vector's points are being edited: Escape or Return finishes, Delete removes
+    /// the selected points, and the arrow keys nudge them a point, or ten with ⇧.
+    private func handleVectorEditingKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags.isEmpty, event.keyCode == NSEvent.escapeKeyCode || Self.isReturnKey(event) {
+            document.endEditingVector()
+            return true
+        }
+        if flags.isEmpty, event.keyCode == 51 || event.keyCode == 117 {
+            document.deleteSelectedVectorNodes(undoManager: undoManager)
+            return true
+        }
+        guard flags.isEmpty || flags == .shift, !document.selectedVectorNodes.isEmpty else { return false }
+        let step: CGFloat = flags == .shift ? 10 : 1
+        let offset: CGSize
+        switch event.keyCode {
+        case 123: offset = CGSize(width: -step, height: 0)
+        case 124: offset = CGSize(width: step, height: 0)
+        case 125: offset = CGSize(width: 0, height: step)
+        case 126: offset = CGSize(width: 0, height: -step)
+        default: return false
+        }
+        document.nudgeSelectedVectorNodes(by: offset, undoManager: undoManager)
         return true
     }
 
@@ -347,12 +399,12 @@ struct CanvasView: View {
             .onChange(of: viewport) { _, viewport in
                 document.updateViewState(makeDefault: false) { $0.viewport = viewport }
             }
-            // Image files dragged in from Finder land where they're dropped: in the frame
-            // under the pointer, or in new frames of their own on empty canvas.
+            // Image and SVG files dragged in from Finder land where they're dropped: in the
+            // frame under the pointer, or loose on empty canvas. SVGs become editable vectors.
             .dropDestination(for: URL.self) { urls, location in
-                let images = urls.filter(ImageImport.isImageFile).compactMap(ImageImport.read(url:))
-                guard !images.isEmpty else { return false }
-                document.addImages(images, at: viewport.canvasPoint(for: location), undoManager: undoManager)
+                let items = ImportedItem.read(urls)
+                guard !items.isEmpty else { return false }
+                document.addImports(items, at: viewport.canvasPoint(for: location), undoManager: undoManager)
                 return true
             }
             .background {
@@ -629,12 +681,13 @@ struct ArtboardView: View {
                     .rotationEffect(.degrees(layer.rotation))
                     .offset(x: layer.frame.minX, y: layer.frame.minY)
                     .onTapGesture { click(layer) }
-                    .gesture(moveGesture(for: layer))
+                    .gesture(moveGesture(for: layer), isEnabled: document.editingVectorID != layer.id)
+                    .contextMenu { layerMenu(for: layer) }
                     .allowsHitTesting(!artboard.isLocked(layer.id))
             }
             // An outline around each selected shape, and around everything in each selected group.
             // A turned shape's outline turns with it; groups get the upright box around them.
-            ForEach(selectionBounds, id: \.id) { item in
+            ForEach(selectionBounds.filter { $0.id != document.editingVectorID }, id: \.id) { item in
                 // Divide by zoom so the outline stays the same thickness on screen.
                 Rectangle()
                     .stroke(Color.accentColor, lineWidth: 1.5 / zoom)
@@ -643,7 +696,9 @@ struct ArtboardView: View {
                     .offset(x: item.bounds.minX, y: item.bounds.minY)
                     .allowsHitTesting(false)
             }
-            if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
+            if let editing = artboard.layers.first(where: { $0.id == document.editingVectorID }) {
+                VectorEditOverlay(layer: editing, document: document, zoom: zoom)
+            } else if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
                !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
                 rotateHandles(for: selected)
                 // Too small on screen and they'd crowd the resize handles.
@@ -730,6 +785,16 @@ struct ArtboardView: View {
     private func click(_ layer: Layer) {
         let item = layer.id
         let flags = NSEvent.modifierFlags
+        // Clicking inside the vector being edited, off its points, deselects them.
+        if document.editingVectorID == item {
+            document.selectedVectorNodes = []
+            return
+        }
+        // Double-clicking a vector edits its points.
+        if layer.kind == .vector, NSApp.currentEvent?.clickCount == 2, !artboard.isLocked(item) {
+            document.beginEditingVector(item)
+            return
+        }
         if flags.contains(.command) {
             document.reveal(item)
         } else if flags.contains(.shift) {
@@ -739,6 +804,23 @@ struct ArtboardView: View {
             document.selectedItemIDs = items
         } else {
             document.selectedItemIDs = [item]
+        }
+    }
+
+    /// What right-clicking a shape on the canvas offers.
+    @ViewBuilder
+    private func layerMenu(for layer: Layer) -> some View {
+        if layer.kind == .vector {
+            Button("Edit Points", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
+                document.beginEditingVector(layer.id)
+            }
+            .disabled(artboard.isLocked(layer.id))
+            Divider()
+        }
+        // The whole selection when the shape is part of it, else just this shape.
+        let items = document.selectedItemIDs.contains(layer.id) ? document.selectedItemIDs : [layer.id]
+        Button(items.count == 1 ? "Delete" : "Delete \(items.count) Layers", systemImage: "trash", role: .destructive) {
+            document.delete(items, undoManager: undoManager)
         }
     }
 
@@ -1023,6 +1105,8 @@ struct ArtboardView: View {
             case .line: Rectangle().fill(layer.fill)
             case .ellipse: Ellipse().fill(layer.fill)
             case .arrow: ArrowShape().fill(layer.fill)
+            case .vector:
+                if let graphic = layer.vector { VectorLayerView(graphic: graphic, size: layer.frame.size) }
             case .image:
                 ImageLayerView(layer: layer, asset: layer.imageID.flatMap { document.images[$0] }, zoom: zoom)
                     .clipShape(layer.cornerShape)
@@ -1138,6 +1222,8 @@ struct InspectorView: View {
                     AppearanceSection(document: document, layer: layer)
                     if layer.kind == .image {
                         imageSettings(layer)
+                    } else if layer.kind == .vector {
+                        VectorSection(document: document, layer: layer)
                     } else {
                         InspectorSection("Fill") {
                             InspectorRow {
