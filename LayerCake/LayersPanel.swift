@@ -136,13 +136,11 @@ struct LayersPanel: View {
     /// The symbol for a canvas and its loose shapes: an easel, one of the app's own symbols.
     static let canvasSymbol = "easel"
     /// The easel as an image the sidebar's list shows; looked up by name there, it shows nothing.
-    static var canvasIcon: Image {
-        sidebarIcon(NSImage(named: canvasSymbol))
-    }
+    static let canvasIcon: Image = sidebarIcon(NSImage(named: canvasSymbol))
     /// The frame symbol for the sidebar's artboards, a little smaller than `canvasIcon`.
-    static var frameIcon: Image {
-        sidebarIcon(NSImage(systemSymbolName: frameSymbol, accessibilityDescription: nil), pointSize: 12)
-    }
+    /// Made once: a list of hundreds of frames would otherwise make one per row each time it updates.
+    static let frameIcon: Image = sidebarIcon(NSImage(systemSymbolName: frameSymbol, accessibilityDescription: nil),
+                                              pointSize: 12)
     private static func sidebarIcon(_ symbol: NSImage?, pointSize: CGFloat = 15) -> Image {
         let image = symbol?.withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular, scale: .large))
         return Image(nsImage: image ?? NSImage())

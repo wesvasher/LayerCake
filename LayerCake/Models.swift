@@ -623,6 +623,36 @@ final class DesignDocument {
         }
     }
 
+    /// The one artboard open for editing, drawn with live layers to click and drag: the
+    /// selected frame, the frame holding the selected shapes, or the canvas's loose shapes
+    /// when one of them is selected. Every other artboard is drawn as a flat picture, and
+    /// selecting something in it opens it instead.
+    var editingArtboardID: Artboard.ID? {
+        switch selection {
+        case .artboard(let id): id
+        case .items: focusedArtboardID
+        case .multiple(_, let items): items.isEmpty ? nil : canvasBoard?.id
+        case nil: nil
+        }
+    }
+
+    /// A click on the canvas at `point` that no live layer took: selects the loose shape
+    /// there, which opens the canvas's loose shapes for editing (⇧ adds it to the selected
+    /// loose shapes or takes it out), or clears the selection on empty canvas.
+    func clickCanvas(at point: CGPoint, extending: Bool) {
+        guard let board = canvasBoard, let layer = board.layer(at: point) else {
+            if !extending { selection = nil }
+            return
+        }
+        guard extending else {
+            selectedItemIDs = [layer.id]
+            return
+        }
+        var items = selectedItemIDs.filter(board.contains(item:))
+        if items.contains(layer.id) { items.remove(layer.id) } else { items.insert(layer.id) }
+        selectedItemIDs = items
+    }
+
     /// Whether the Layers panel is on the canvas rather than a frame: with nothing
     /// selected, or with loose shapes selected.
     var isCanvasFocused: Bool {
@@ -653,6 +683,8 @@ final class DesignDocument {
     /// Edits sharing a key within this window collapse into one undo step,
     /// so dragging a color picker or a slider is undone in one go.
     @ObservationIgnored private var lastCoalesceKey: String?
+    /// See `LocationHint`.
+    @ObservationIgnored fileprivate var locationHints: [UUID: LocationHint] = [:]
 
     /// Identifies the file across saves, so its layout can be remembered on this Mac.
     /// Copies of a file share it.
@@ -1603,10 +1635,42 @@ final class DesignDocument {
 
     /// Where a shape or group is, on any page.
     func locate(item id: UUID) -> (page: Int, artboard: Int)? {
+        if let hint = checkedHint(for: id) { return (hint.page, hint.artboard) }
         for p in pageSearchOrder {
-            if let a = pages[p].artboards.firstIndex(where: { $0.contains(item: id) }) { return (p, a) }
+            for (a, artboard) in pages[p].artboards.enumerated() {
+                if let l = artboard.layers.firstIndex(where: { $0.id == id }) {
+                    locationHints[id] = LocationHint(page: p, artboard: a, index: l, isGroup: false)
+                    return (p, a)
+                }
+                if let g = artboard.groups.firstIndex(where: { $0.id == id }) {
+                    locationHints[id] = LocationHint(page: p, artboard: a, index: g, isGroup: true)
+                    return (p, a)
+                }
+            }
         }
         return nil
+    }
+
+    /// Where a shape or group was last found. Panels and the canvas ask where the selection
+    /// is many times each update, and searching thousands of layers every time adds up;
+    /// a hint is checked before it's trusted, so edits that move things can't mislead it.
+    struct LocationHint {
+        var page: Int
+        var artboard: Int
+        /// In the artboard's layers, or its groups.
+        var index: Int
+        var isGroup: Bool
+    }
+
+    /// The hint for `id`, if it still points at it.
+    private func checkedHint(for id: UUID) -> LocationHint? {
+        guard let hint = locationHints[id], pages.indices.contains(hint.page),
+              pages[hint.page].artboards.indices.contains(hint.artboard) else { return nil }
+        let artboard = pages[hint.page].artboards[hint.artboard]
+        let found = hint.isGroup
+            ? artboard.groups.indices.contains(hint.index) && artboard.groups[hint.index].id == id
+            : artboard.layers.indices.contains(hint.index) && artboard.layers[hint.index].id == id
+        return found ? hint : nil
     }
 
     /// The artboard holding all of these items, or nil when there are none or they're spread out.
@@ -1618,9 +1682,15 @@ final class DesignDocument {
 
     /// Where a layer is, on any page.
     func locate(layer id: Layer.ID) -> (page: Int, artboard: Int, layer: Int)? {
+        if let hint = checkedHint(for: id) {
+            return hint.isGroup ? nil : (hint.page, hint.artboard, hint.index)
+        }
         for p in pageSearchOrder {
             for (a, artboard) in pages[p].artboards.enumerated() {
-                if let l = artboard.layers.firstIndex(where: { $0.id == id }) { return (p, a, l) }
+                if let l = artboard.layers.firstIndex(where: { $0.id == id }) {
+                    locationHints[id] = LocationHint(page: p, artboard: a, index: l, isGroup: false)
+                    return (p, a, l)
+                }
             }
         }
         return nil

@@ -359,8 +359,12 @@ struct CanvasView: View {
     @State private var panStart: CGSize?
     /// The artboard whose label the pointer is over.
     @State private var hoveredArtboardID: Artboard.ID?
-    /// The frame the pointer is over, which is drawn as live layers ready for clicks.
-    @State private var pointerArtboardID: Artboard.ID?
+    /// A drag moving shapes drawn flat, in a frame or loose on the canvas, which aren't
+    /// live views with drags of their own yet.
+    @State private var flatMove: FlatMove?
+    /// The frame the current drag began on, and whether it was drawn flat then, so the
+    /// drag is this view's to handle rather than the live frame's own.
+    @State private var flatDrag: (artboard: Artboard.ID, wasFlat: Bool)?
     /// Where the pointer last was over the canvas, for placing what the right-click menu
     /// inserts. Not watched by the view, so moving the pointer redraws nothing.
     @State private var pointerSpot = PointerSpot()
@@ -432,7 +436,12 @@ struct CanvasView: View {
     var body: some View {
         CanvasBackground.color(document.currentPage.background)
             .contentShape(Rectangle())
-            .onTapGesture { document.selection = nil }
+            // A click no live layer took: on a loose shape drawn flat it selects the shape,
+            // and on empty canvas it clears the selection.
+            .onTapGesture(coordinateSpace: .local) { location in
+                document.clickCanvas(at: viewport.canvasPoint(for: location),
+                                     extending: NSEvent.modifierFlags.contains(.shift))
+            }
             // Dragging on empty canvas draws a box that selects the frames and loose shapes
             // it touches; with ⇧ they're added to what's already selected.
             .gesture(marqueeGesture)
@@ -457,22 +466,16 @@ struct CanvasView: View {
                 }
             }
             .clipped()
-            // The frame under the pointer gets its live layers before a click can reach it.
+            // Remembered for what the right-click menu inserts.
             .onContinuousHover(coordinateSpace: .local) { phase in
-                var over: Artboard.ID?
-                if case .active(let location) = phase {
-                    let point = viewport.canvasPoint(for: location)
-                    over = document.frames.last { $0.canvasFrame.contains(point) }?.id
-                    pointerSpot.point = point
-                }
-                if over != pointerArtboardID { pointerArtboardID = over }
+                if case .active(let location) = phase { pointerSpot.point = viewport.canvasPoint(for: location) }
             }
             // Right-clicking the canvas or an artboard (not a shape, which has its own menu).
             .contextMenu {
                 Button("Insert Component…", systemImage: Layer.Kind.componentSymbol) {
                     document.componentInsertSpot = ComponentInsertSpot(point: pointerSpot.point ?? camera.visibleMiddle)
                 }
-                .disabled(document.componentsByName.isEmpty)
+                .disabled(document.componentsPage?.frames.isEmpty ?? true)
             }
             // With the frame tool, dragging anywhere draws a new frame, even over other frames.
             .overlay {
@@ -672,8 +675,12 @@ struct CanvasView: View {
         let shown = viewport.visibleRect(in: canvasSize).insetBy(dx: -200 / viewport.zoom, dy: -200 / viewport.zoom)
         return ZStack(alignment: .topLeading) {
             ForEach(document.artboards.filter { $0.isCanvas || live.contains($0.id) || $0.canvasFrame.intersects(shown) }) { artboard in
-                artboardView(artboard, isLive: artboard.isCanvas || live.contains(artboard.id), library: library,
+                artboardView(artboard, isLive: live.contains(artboard.id), library: library,
                              pixelScale: pixelScale)
+                    // Dragging a frame drawn flat moves the shape under the pointer, or else
+                    // the frame. Outside the view, so it carries on as the frame opens up,
+                    // and alongside its click; it leaves drags on live frames to them.
+                    .simultaneousGesture(flatDragGesture(for: artboard), including: artboard.isCanvas ? .subviews : .all)
                     .offset(x: artboard.origin.x, y: artboard.origin.y)
                     .zIndex(shapeMove?.source == artboard.id ? 1 : 0)
             }
@@ -687,6 +694,15 @@ struct CanvasView: View {
         DragGesture(minimumDistance: 3, coordinateSpace: .local)
             .onChanged { value in
                 guard tool == .move else { return }
+                // Starting on a loose shape drawn flat moves it instead.
+                if marquee == nil, flatMove == nil, let board = document.canvasBoard,
+                   let layer = board.layer(at: viewport.canvasPoint(for: value.startLocation)) {
+                    flatMove = beginFlatMove(layer, on: board)
+                }
+                if flatMove != nil {
+                    flatMove?.offset = flatDelta(value.translation)
+                    return
+                }
                 if marquee == nil {
                     let keep: (frames: Set<Artboard.ID>, items: Set<UUID>) = NSEvent.modifierFlags.contains(.shift) ? document.canvasSelection : ([], [])
                     marquee = Marquee(start: value.startLocation, end: value.location, keptFrames: keep.frames, keptItems: keep.items)
@@ -697,7 +713,72 @@ struct CanvasView: View {
                 let selection = Selection(frames: marquee.keptFrames.union(hits.frames), items: marquee.keptItems.union(hits.items))
                 if selection != document.selection { document.selection = selection }
             }
-            .onEnded { _ in marquee = nil }
+            .onEnded { _ in
+                marquee = nil
+                endFlatMove()
+            }
+    }
+
+    /// Drags on a frame drawn flat: the shape under the pointer (selecting it, which opens
+    /// the frame), or the whole frame when there's none.
+    private func flatDragGesture(for artboard: Artboard) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                guard !artboard.isCanvas else { return }
+                if flatDrag?.artboard != artboard.id {
+                    flatDrag = (artboard.id, !liveArtboardIDs.contains(artboard.id))
+                    guard flatDrag?.wasFlat == true else { return }
+                    let point = viewport.canvasPoint(for: value.startLocation)
+                    let local = CGPoint(x: point.x - artboard.origin.x, y: point.y - artboard.origin.y)
+                    if let layer = artboard.layer(at: local) {
+                        flatMove = beginFlatMove(layer, on: artboard)
+                    }
+                }
+                guard flatDrag?.wasFlat == true else { return }
+                if flatMove != nil {
+                    flatMove?.offset = flatDelta(value.translation)
+                } else {
+                    moveFrame(artboard, by: value.translation)
+                }
+            }
+            .onEnded { _ in
+                if flatDrag?.wasFlat == true {
+                    endFlatMove()
+                    endFrameMove()
+                }
+                flatDrag = nil
+            }
+    }
+
+    /// Selects what a drag starting on `layer` moves, unless it's selected already, and
+    /// notes where everything it moves started.
+    private func beginFlatMove(_ layer: Layer, on artboard: Artboard) -> FlatMove {
+        let candidates = [layer.id] + artboard.ancestors(of: layer.id)
+        let item = candidates.first(where: document.selectedItemIDs.contains) ?? layer.id
+        if !document.selectedItemIDs.contains(item) { document.selectedItemIDs = [item] }
+        let items = artboard.normalized(document.selectedItemIDs)
+        let moved = Set(items.flatMap { artboard.layers(in: $0).map(\.id) })
+        return FlatMove(before: document.snapshot, originals: artboard.layers.filter { moved.contains($0.id) },
+                        artboard: artboard.id)
+    }
+
+    /// A drag's movement in canvas points, to whole points.
+    private func flatDelta(_ translation: CGSize) -> CGSize {
+        CGSize(width: (translation.width / viewport.zoom).rounded(), height: (translation.height / viewport.zoom).rounded())
+    }
+
+    private func endFlatMove() {
+        if let flatMove {
+            document.moveLayersLive(flatMove.originals, by: flatMove.offset)
+            document.commitMove(restoring: flatMove.before, undoManager: undoManager)
+        }
+        flatMove = nil
+    }
+
+    /// What a flat move shows on the artboard it's on.
+    private func flatMovePreview(for artboard: Artboard) -> MovePreview? {
+        guard let flatMove, flatMove.artboard == artboard.id else { return nil }
+        return MovePreview(layers: Set(flatMove.originals.map(\.id)), offset: flatMove.offset)
     }
 
     /// A click on a frame drawn flat: selects the shape under the pointer, as clicking its
@@ -716,14 +797,14 @@ struct CanvasView: View {
         }
     }
 
-    /// The frames drawn as live layers, each its own view taking clicks and drags: the
-    /// one under the pointer and any being worked in. The rest are drawn as one flat
-    /// picture each, which keeps panning and zooming quick on pages with many layers.
+    /// The artboards drawn as live layers, each its own view taking clicks and drags: the
+    /// one open for editing, and any a drag or an edit is under way in. The rest, the
+    /// canvas's loose shapes included, are drawn as one flat picture each, which keeps
+    /// panning and zooming quick on pages with many layers.
     private var liveArtboardIDs: Set<Artboard.ID> {
         var ids: Set<Artboard.ID> = []
-        if let id = pointerArtboardID { ids.insert(id) }
         // The selected frame, or the one holding the selected layers.
-        if let id = document.focusedArtboardID { ids.insert(id) }
+        if let id = document.editingArtboardID { ids.insert(id) }
         if let id = shapeMove?.source { ids.insert(id) }
         if let id = shapeMove?.target { ids.insert(id) }
         for item in [document.editingTextID, document.editingVectorID].compactMap({ $0 }) {
@@ -739,7 +820,15 @@ struct CanvasView: View {
         let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
         if artboard.isCanvas {
             // Loose shapes: no edges to highlight, move or resize.
-            ArtboardView(artboard: artboard, document: document, camera: camera) { shapeMove = $0 }
+            if isLive {
+                ArtboardView(artboard: artboard, document: document, camera: camera,
+                             flatMovePreview: flatMovePreview(for: artboard)) { shapeMove = $0 }
+            } else {
+                // Clicks and drags go through to the canvas, which picks the shape underneath.
+                FlatArtboardView(artboard: artboard, images: document.images, library: library, pixelScale: pixelScale)
+                    .equatable()
+                    .allowsHitTesting(false)
+            }
         } else if !isLive {
             FlatArtboardView(artboard: artboard, images: document.images, library: library, pixelScale: pixelScale)
                 .equatable()
@@ -747,12 +836,11 @@ struct CanvasView: View {
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
                 .overlay { FrameHighlightBorder(highlight: highlight, zoom: viewport.zoom) }
                 .contentShape(Rectangle())
-                // Usually the pointer has made the frame live before a click, but a quick
-                // click can still land here: it selects the shape under it, or the frame.
+                // Selects the shape under the pointer, which opens the frame, or the frame.
                 .onTapGesture { location in clickFlat(artboard, at: location) }
-                .gesture(frameMoveGesture(for: artboard))
         } else {
-            ArtboardView(artboard: artboard, document: document, camera: camera, highlight: highlight) {
+            ArtboardView(artboard: artboard, document: document, camera: camera, highlight: highlight,
+                         flatMovePreview: flatMovePreview(for: artboard)) {
                 shapeMove = $0
             }
                 // Dragging an empty part of the frame moves the frame. Shapes have their own
@@ -837,25 +925,31 @@ struct CanvasView: View {
     private func frameMoveGesture(for artboard: Artboard) -> some Gesture {
         // Global space: the frame moves under the pointer, so its local space would shift mid-drag.
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .onChanged { value in
-                if frameMoveOrigin?.id != artboard.id {
-                    frameMoveOrigin = artboard
-                    document.selectedArtboardID = artboard.id
-                }
-                guard let start = frameMoveOrigin else { return }
-                document.updateArtboardLive(start.id) {
-                    $0.origin = CGPoint(
-                        x: (start.origin.x + value.translation.width / viewport.zoom).rounded(),
-                        y: (start.origin.y + value.translation.height / viewport.zoom).rounded()
-                    )
-                }
-            }
-            .onEnded { _ in
-                if let start = frameMoveOrigin {
-                    document.commitLiveEdit(from: start, actionName: "Move Artboard", undoManager: undoManager)
-                }
-                frameMoveOrigin = nil
-            }
+            .onChanged { value in moveFrame(artboard, by: value.translation) }
+            .onEnded { _ in endFrameMove() }
+    }
+
+    /// Moves a frame by a drag's `translation` from where it was when the drag began, selecting it.
+    private func moveFrame(_ artboard: Artboard, by translation: CGSize) {
+        if frameMoveOrigin?.id != artboard.id {
+            frameMoveOrigin = artboard
+            document.selectedArtboardID = artboard.id
+        }
+        guard let start = frameMoveOrigin else { return }
+        document.updateArtboardLive(start.id) {
+            $0.origin = CGPoint(
+                x: (start.origin.x + translation.width / viewport.zoom).rounded(),
+                y: (start.origin.y + translation.height / viewport.zoom).rounded()
+            )
+        }
+    }
+
+    /// Records a frame move as one undo step.
+    private func endFrameMove() {
+        if let start = frameMoveOrigin {
+            document.commitLiveEdit(from: start, actionName: "Move Artboard", undoManager: undoManager)
+        }
+        frameMoveOrigin = nil
     }
 
     /// Drags a corner handle to resize a frame, recording a single undo step on release.
@@ -886,6 +980,23 @@ struct CanvasView: View {
                 frameResizeOrigin = nil
             }
     }
+}
+
+/// Shapes drawn flat being dragged: how the document was before, for the undo step, and
+/// where each moved shape started.
+struct FlatMove {
+    var before: DesignDocument.StructureSnapshot
+    var originals: [Layer]
+    /// The artboard they're on.
+    var artboard: Artboard.ID
+    /// How far they've been dragged, in canvas points; the document only changes on letting go.
+    var offset: CGSize = .zero
+}
+
+/// Shapes being dragged, drawn this far from where the document has them until let go.
+struct MovePreview: Equatable {
+    var layers: Set<Layer.ID>
+    var offset: CGSize
 }
 
 /// A selection box being dragged out on the canvas, in the canvas view's points, and
@@ -968,6 +1079,9 @@ struct ArtboardView: View {
     var zoom: CGFloat { camera.viewport.zoom }
     /// The blue border for a hovered label or a selected frame.
     var highlight: FrameHighlight = .none
+    /// A drag that began on this frame while it was drawn flat, moving these shapes; see
+    /// `CanvasView.flatMove`.
+    var flatMovePreview: MovePreview? = nil
     /// Told where a shape drag is going while it's under way, and nil when it ends.
     var onShapeMove: (ShapeMove?) -> Void = { _ in }
     @Environment(\.undoManager) private var undoManager
@@ -993,6 +1107,10 @@ struct ArtboardView: View {
     @State private var isDuplicating = false
     /// How far the pointer has moved in the current drag, in screen points.
     @State private var dragTranslation: CGSize = .zero
+    /// How far the moving shapes are drawn from where they are in the document. A move
+    /// only changes the document when it's let go, so nothing else in the window, such
+    /// as the panels, the sidebar or the navigator, has to keep up while it's dragged.
+    @State private var moveOffset: CGSize = .zero
     /// Lines the dragged layer has snapped to (any drag without ⌘).
     @State private var guides: [SnapGuide] = []
     /// Gaps around the dragged layer (⇧-drag).
@@ -1007,9 +1125,22 @@ struct ArtboardView: View {
             // Hidden shapes aren't drawn. Locked ones are, but clicks and drags pass
             // through them to the frame underneath.
             // Its own view that only redraws when the layers change, not on every zoom step.
+            let move = movePreview
             ArtboardLayers(owner: self, artboard: artboard, editingTextID: document.editingTextID,
-                           editingVectorID: document.editingVectorID, imageCount: document.images.count)
+                           editingVectorID: document.editingVectorID, imageCount: document.images.count,
+                           moving: move?.layers ?? [])
                 .equatable()
+            // The shapes being moved, drawn where they're dragged to, on top. They stay in
+            // place in the layers underneath, unseen, so their drag carries on.
+            if let move {
+                ZStack(alignment: .topLeading) {
+                    ForEach(artboard.visibleLayers.filter { move.layers.contains($0.id) }) { layer in
+                        placed(layer)
+                    }
+                }
+                .offset(move.offset)
+                .allowsHitTesting(false)
+            }
             // An outline around each selected shape, and around everything in each selected group.
             // A turned shape's outline turns with it; groups get the upright box around them.
             ForEach(selectionBounds.filter { $0.id != document.editingVectorID }, id: \.id) { item in
@@ -1019,18 +1150,22 @@ struct ArtboardView: View {
                     .frame(width: item.bounds.width, height: item.bounds.height)
                     .rotationEffect(.degrees(item.rotation))
                     .offset(x: item.bounds.minX, y: item.bounds.minY)
+                    .offset(move?.offset ?? .zero)
                     .allowsHitTesting(false)
             }
             if let editing = artboard.layers.first(where: { $0.id == document.editingVectorID }) {
                 VectorEditOverlay(layer: editing, document: document, zoom: zoom)
             } else if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
                !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
-                rotateHandles(for: selected)
-                // Too small on screen and they'd crowd the resize handles.
-                if selected.hasCorners, min(selected.frame.width, selected.frame.height) * zoom >= 40 {
-                    radiusHandles(for: selected)
+                Group {
+                    rotateHandles(for: selected)
+                    // Too small on screen and they'd crowd the resize handles.
+                    if selected.hasCorners, min(selected.frame.width, selected.frame.height) * zoom >= 40 {
+                        radiusHandles(for: selected)
+                    }
+                    resizeHandles(for: selected)
                 }
-                resizeHandles(for: selected)
+                .offset(move?.layers.contains(selected.id) == true ? move!.offset : .zero)
             }
             DragOverlay(extent: guideExtent, zoom: zoom, guides: guides, distances: distances)
         }
@@ -1058,6 +1193,22 @@ struct ArtboardView: View {
         .onModifierKeysChanged(mask: [.command, .shift, .option]) { _, _ in
             if dragOrigin != nil || !moveOrigins.isEmpty { applyDrag() }
         }
+    }
+
+    /// The shapes being dragged and how far, from this view's own drag or one that began
+    /// while the frame was flat.
+    private var movePreview: MovePreview? {
+        if !moveOrigins.isEmpty { return MovePreview(layers: Set(moveOrigins.map(\.id)), offset: moveOffset) }
+        return flatMovePreview
+    }
+
+    /// A layer drawn where it is, without clicks: for the shapes being dragged.
+    private func placed(_ layer: Layer) -> some View {
+        shape(for: layer)
+            .frame(width: layer.frame.width, height: layer.frame.height)
+            .scaleEffect(x: layer.flipX ? -1 : 1, y: layer.flipY ? -1 : 1)
+            .rotationEffect(.degrees(layer.rotation))
+            .offset(x: layer.frame.minX, y: layer.frame.minY)
     }
 
     /// What this view covers, in this artboard's points: a frame's own rectangle, or for
@@ -1344,20 +1495,21 @@ struct ArtboardView: View {
     /// topmost other frame under it, or out onto the canvas when it's over empty canvas.
     /// Nil while they're over their own frame, or loose shapes are over empty canvas.
     private func moveDestination() -> MoveDestination? {
-        guard !moveOrigins.isEmpty, let current = document.artboard(withID: artboard.id) else { return nil }
-        let moving = Set(moveOrigins.map(\.id))
-        let frames = current.layers.filter { moving.contains($0.id) }.map(\.visualBounds)
-        guard let first = frames.first else { return nil }
-        let bounds = frames.dropFirst().reduce(first) { $0.union($1) }
-        let middle = CGPoint(x: current.origin.x + bounds.midX, y: current.origin.y + bounds.midY)
+        guard let first = moveOrigins.first, let current = document.artboard(withID: artboard.id) else { return nil }
+        let bounds = moveOrigins.dropFirst().reduce(first.visualBounds) { $0.union($1.visualBounds) }
+        let middle = CGPoint(x: current.origin.x + bounds.midX + moveOffset.width,
+                             y: current.origin.y + bounds.midY + moveOffset.height)
         return MoveDestination.for(middle: middle, from: current, frames: document.frames)
     }
 
     private func endDrag() {
         if let before = moveBefore {
+            let destination = moveDestination()
+            // Only now does the move reach the document.
+            document.moveLayersLive(moveOrigins, by: moveOffset)
             // Let go over another frame: the shapes move into it, staying where they are
             // on the canvas, in the same undo step as the move.
-            switch moveDestination() {
+            switch destination {
             case .frame(let target): document.transferItemsLive(movedItems, to: target)
             case .canvas: document.transferItemsLive(movedItems, to: document.canvasBoardIDLive())
             case nil: break
@@ -1376,6 +1528,7 @@ struct ArtboardView: View {
         dragSourceID = nil
         moveOrigins = []
         movedItems = []
+        moveOffset = .zero
         moveBefore = nil
         isDuplicating = false
         activeHandle = nil
@@ -1414,7 +1567,7 @@ struct ArtboardView: View {
         }
         distances = measuring ? Snapping.distances(from: frame, moving: moving, in: artboard) : []
 
-        document.moveLayersLive(moveOrigins, by: CGSize(width: frame.minX - start.minX, height: frame.minY - start.minY))
+        moveOffset = CGSize(width: frame.minX - start.minX, height: frame.minY - start.minY)
         onShapeMove(ShapeMove(source: artboard.id, target: moveDestination()?.frame))
     }
 
@@ -1487,10 +1640,13 @@ private struct ArtboardLayers: View, Equatable {
     let editingVectorID: Layer.ID?
     /// A layer showing a new picture changes the layer too, so the count is enough.
     let imageCount: Int
+    /// Shapes being dragged, which are drawn on top where they're going, so here they're
+    /// kept, for their drag, but not seen. Changes only as a drag starts and ends.
+    var moving: Set<Layer.ID> = []
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.artboard == b.artboard && a.editingTextID == b.editingTextID
-            && a.editingVectorID == b.editingVectorID && a.imageCount == b.imageCount
+            && a.editingVectorID == b.editingVectorID && a.imageCount == b.imageCount && a.moving == b.moving
     }
 
     var body: some View {
@@ -1499,6 +1655,7 @@ private struct ArtboardLayers: View, Equatable {
             ForEach(artboard.visibleLayers) { layer in
                 owner.layerView(layer, isLocked: locked.contains(layer.id),
                                 editingTextID: editingTextID, editingVectorID: editingVectorID)
+                    .opacity(moving.contains(layer.id) ? 0 : 1)
             }
         }
     }

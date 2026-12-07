@@ -204,6 +204,42 @@ struct CanvasClipboardTests {
         #expect(other.images[imageID]?.data == Data([1, 2, 3]))
     }
 
+    @Test func onlyTheArtboardBeingEditedIsOpen() {
+        let (document, first, second, loose) = makeDocument()
+        let inFrame = document.artboard(withID: first)!.layers[0].id
+        #expect(document.editingArtboardID == nil)
+        document.selection = .artboard(second)
+        #expect(document.editingArtboardID == second)
+        document.selectedItemIDs = [inFrame]
+        #expect(document.editingArtboardID == first)
+        document.selectedItemIDs = [loose]
+        #expect(document.editingArtboardID == document.canvasBoard?.id)
+        // Frames picked together stay flat; loose shapes picked with them open the canvas's.
+        document.selection = .multiple(frames: [first, second], items: [])
+        #expect(document.editingArtboardID == nil)
+        document.selection = .multiple(frames: [first], items: [loose])
+        #expect(document.editingArtboardID == document.canvasBoard?.id)
+    }
+
+    @Test func clickingAFlatLooseShapeSelectsIt() {
+        let (document, first, _, loose) = makeDocument()
+        let other = document.addShape(.ellipse, in: CGRect(x: 200, y: 800, width: 50, height: 50),
+                                      startingAt: CGPoint(x: 225, y: 825), undoManager: nil)!
+        document.selection = .artboard(first)
+        document.clickCanvas(at: CGPoint(x: 125, y: 825), extending: false)
+        #expect(document.selection == .items([loose]))
+        // ⇧ adds another, and takes it out again.
+        document.clickCanvas(at: CGPoint(x: 225, y: 825), extending: true)
+        #expect(document.selection == .items([loose, other]))
+        document.clickCanvas(at: CGPoint(x: 225, y: 825), extending: true)
+        #expect(document.selection == .items([loose]))
+        // ⇧ on empty canvas keeps the selection; a plain click there clears it.
+        document.clickCanvas(at: CGPoint(x: 3000, y: 3000), extending: true)
+        #expect(document.selection == .items([loose]))
+        document.clickCanvas(at: CGPoint(x: 3000, y: 3000), extending: false)
+        #expect(document.selection == nil)
+    }
+
     @Test func nothingSelectedCopiesNothing() {
         let (document, _, _, _) = makeDocument()
         let pasteboard = scratchPasteboard()
