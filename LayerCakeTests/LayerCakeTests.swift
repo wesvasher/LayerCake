@@ -3291,6 +3291,41 @@ struct GradientTests {
         #expect(red(x: 50) > 100 && red(x: 50) < 155)
     }
 
+    @Test func vectorsPaintTheirFilledShapesWithTheGradient() throws {
+        // Two filled squares side by side, red and green, with a black stroke-only line
+        // that a gradient leaves alone.
+        func square(_ x: CGFloat, _ fill: VectorColor) -> VectorShape {
+            VectorShape(subpaths: [VectorSubpath(nodes: [
+                VectorNode(point: CGPoint(x: x, y: 0)), VectorNode(point: CGPoint(x: x + 50, y: 0)),
+                VectorNode(point: CGPoint(x: x + 50, y: 10)), VectorNode(point: CGPoint(x: x, y: 10)),
+            ], isClosed: true)], fill: fill)
+        }
+        var layer = Layer(name: "Vector", kind: .vector, frame: CGRect(x: 0, y: 0, width: 100, height: 10), fill: .black)
+        layer.vector = VectorGraphic(shapes: [square(0, VectorColor(red: 1, green: 0, blue: 0)),
+                                              square(50, VectorColor(red: 0, green: 1, blue: 0))],
+                                     size: CGSize(width: 100, height: 10))
+        #expect(layer.canHaveGradient)
+        layer.gradient = blackToWhite()
+        let context = try #require(CGContext(
+            data: nil, width: 100, height: 10, bitsPerComponent: 8, bytesPerRow: 400,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.translateBy(x: 0, y: 10)
+        context.scaleBy(x: 1, y: -1)
+        LayerDrawing.draw(layer, images: [:], in: context)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        func rgb(x: Int) -> (UInt8, UInt8) { (pixels[5 * 400 + x * 4], pixels[5 * 400 + x * 4 + 1]) }
+        // One gradient across both squares, black to white, in place of red and green.
+        #expect(rgb(x: 2).0 < 20 && rgb(x: 2).1 < 20)
+        #expect(rgb(x: 97).0 > 235 && rgb(x: 97).1 > 235)
+        // Back to solid, each square has its own color again.
+        layer.activeGradient = nil
+        context.clear(CGRect(x: 0, y: 0, width: 100, height: 10))
+        LayerDrawing.draw(layer, images: [:], in: context)
+        #expect(rgb(x: 25).0 > 235 && rgb(x: 25).1 < 20)
+        #expect(rgb(x: 75).0 < 20 && rgb(x: 75).1 > 235)
+    }
+
     @Test func switchingToSolidKeepsTheGradientForLater() throws {
         var layer = Layer(name: "Box", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 50), fill: .red)
         var gradient = blackToWhite()

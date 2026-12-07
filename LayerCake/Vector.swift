@@ -351,6 +351,8 @@ extension Layer {
 struct VectorLayerView: View {
     let graphic: VectorGraphic
     let size: CGSize
+    /// Paints every filled shape in place of its own color, laid across the whole layer.
+    var gradient: AnyShapeStyle? = nil
 
     var body: some View {
         let scale = CGSize(width: graphic.size.width > 0 ? size.width / graphic.size.width : 1,
@@ -362,7 +364,11 @@ struct VectorLayerView: View {
                 let shape = graphic.shapes[i]
                 let path = shape.path(scale: scale)
                 if let fill = shape.fill {
-                    path.fill(fill.color, style: FillStyle(eoFill: shape.evenOdd))
+                    if let gradient {
+                        path.fill(gradient, style: FillStyle(eoFill: shape.evenOdd))
+                    } else {
+                        path.fill(fill.color, style: FillStyle(eoFill: shape.evenOdd))
+                    }
                 }
                 if let stroke = shape.stroke, shape.strokeWidth > 0 {
                     path.stroke(stroke.color, style: StrokeStyle(lineWidth: shape.strokeWidth * strokeScale,

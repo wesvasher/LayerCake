@@ -79,9 +79,13 @@ enum LayerDrawing {
                                height: graphic.size.height > 0 ? box.height / graphic.size.height : 1)
             let strokeScale = (scale.width * scale.height).squareRoot()
             context.setAlpha(alpha)
+            // A layer gradient paints every filled shape, laid across the whole layer.
+            let gradient = layer.activeGradient
             for shape in graphic.shapes {
                 let path = shape.path(scale: scale).cgPath
-                if let fill = shape.fill {
+                if let gradient, shape.fill != nil {
+                    gradient.fill(path, in: box, alpha: alpha, evenOdd: shape.evenOdd, context: context)
+                } else if let fill = shape.fill {
                     context.setFillColor(fill.cgColor)
                     context.addPath(path)
                     context.fillPath(using: shape.evenOdd ? .evenOdd : .winding)

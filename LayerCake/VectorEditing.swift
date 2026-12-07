@@ -225,18 +225,24 @@ struct VectorSection: View {
             }
         }
         if let fill = graphic.shapes.lazy.compactMap(\.fill).first {
+            // A solid color for every filled shape, or one gradient across them all.
             InspectorSection("Fill") {
                 InspectorRow {
-                    ColorBox(color: paint(current: fill, action: "Change Fill") { shape, color in
-                        if shape.fill != nil { shape.fill = color }
-                    })
+                    FillBox(fill: paint(current: fill, read: \.fill, action: "Change Fill") { shape, color in
+                                if shape.fill != nil { shape.fill = color }
+                            },
+                            gradient: gradient,
+                            savedGradient: { [document, id = layer.id] in document.layer(withID: id)?.gradient },
+                            library: GradientLibrary(document: document, undoManager: undoManager)) { [document, id = layer.id] show in
+                        document.editingGradientID = show ? id : nil
+                    }
                 }
             }
         }
         if let stroke = graphic.shapes.lazy.compactMap(\.stroke).first {
             InspectorSection("Stroke") {
                 InspectorRow {
-                    ColorBox(color: paint(current: stroke, action: "Change Stroke") { shape, color in
+                    ColorBox(color: paint(current: stroke, read: \.stroke, action: "Change Stroke") { shape, color in
                         if shape.stroke != nil { shape.stroke = color }
                     })
                 }
@@ -244,12 +250,30 @@ struct VectorSection: View {
         }
     }
 
-    /// A color binding that shows `current` and sets every shape's color through `apply`.
-    private func paint(current: VectorColor, action: String,
+    /// The layer's gradient, nil while its fill is solid. Changes join the fill color's
+    /// undo step while a color is being dragged.
+    private var gradient: Binding<LayerGradient?> {
+        let id = layer.id
+        let document = document
+        let undoManager = undoManager
+        return Binding(
+            get: { document.layer(withID: id)?.activeGradient },
+            set: { newValue in
+                document.updateLayer(id, actionName: "Change Fill", undoManager: undoManager,
+                                     coalesceKey: "Change Fill-\(id)") { $0.activeGradient = newValue }
+            }
+        )
+    }
+
+    /// A color binding that shows the first shape's color, read with `read` (`current`
+    /// before there's any), and sets every shape's color through `apply`. It reads the
+    /// document each time, so a palette left open keeps up with the layer.
+    private func paint(current: VectorColor, read: KeyPath<VectorShape, VectorColor?>, action: String,
                        apply: @escaping (inout VectorShape, VectorColor) -> Void) -> Binding<Color> {
         let id = layer.id
+        let document = document
         return Binding(
-            get: { current.color },
+            get: { (document.layer(withID: id)?.vector?.shapes.lazy.compactMap { $0[keyPath: read] }.first ?? current).color },
             set: { newValue in
                 let color = VectorColor(newValue)
                 document.updateLayer(id, actionName: action, undoManager: undoManager, coalesceKey: "\(action)-\(id)") { layer in

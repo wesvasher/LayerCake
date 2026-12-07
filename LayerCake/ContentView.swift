@@ -1797,7 +1797,10 @@ struct LayerArtwork: View {
             case .ellipse: Ellipse().fill(layer.fillStyle)
             case .arrow: ArrowShape().fill(layer.fillStyle)
             case .vector:
-                if let graphic = layer.vector { VectorLayerView(graphic: graphic, size: layer.frame.size) }
+                if let graphic = layer.vector {
+                    VectorLayerView(graphic: graphic, size: layer.frame.size,
+                                    gradient: layer.activeGradient.map { $0.shapeStyle(in: layer.frame.size) })
+                }
             case .image:
                 Group {
                     if let camera {

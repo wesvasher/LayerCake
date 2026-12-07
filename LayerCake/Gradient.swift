@@ -132,8 +132,9 @@ struct LayerGradient: Hashable, Codable, Sendable {
 }
 
 extension Layer {
-    /// Whether its fill can be a gradient: the shapes drawn in their own fill color.
-    var canHaveGradient: Bool { [.rectangle, .ellipse, .line, .arrow].contains(kind) }
+    /// Whether its fill can be a gradient: the shapes drawn in their own fill color, and
+    /// vectors, whose filled shapes all take the one gradient across the layer.
+    var canHaveGradient: Bool { [.rectangle, .ellipse, .line, .arrow, .vector].contains(kind) }
 
     /// The gradient it's painted with: nil while its fill is solid, though a gradient set
     /// up before is kept. Setting nil switches to solid and keeps the gradient; setting
