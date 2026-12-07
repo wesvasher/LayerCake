@@ -34,6 +34,10 @@ struct DocumentWindow: View {
     @State private var designCollapsed: Bool
     /// How saving the file stands, shown in the top bar.
     @State private var saveStatus = SaveStatus.saved
+    /// The Figma file being imported, while it is.
+    @State private var importingFigma: String?
+    /// What the last Figma import couldn't bring across, shown once it's done.
+    @State private var figmaReport: FigmaImportSummary?
     /// The layout the window opened with, for the sidebar's starting width.
     @State private var initialLayout: ViewState
 
@@ -87,6 +91,10 @@ struct DocumentWindow: View {
                             .padding(.trailing, max(-shift * 2, 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
+                    // Next to the sidebar button, on the left of the top bar.
+                    ToolbarItem(placement: .navigation) {
+                        UndoRedoButtons(undoManager: undoManager)
+                    }
                     // Saved, Saving…, Edited or Not Saved, left of the add menu.
                     ToolbarItem(placement: .primaryAction) {
                         SaveStatusView(status: saveStatus)
@@ -122,6 +130,18 @@ struct DocumentWindow: View {
         // File → Import… (⇧⌘I): images and SVGs, placed in the middle of the canvas.
         .focusedSceneValue(\.importFiles, ImportAction(perform: importFiles))
         .background { KeyDownReader(handler: handleKey) }
+        .overlay {
+            if let name = importingFigma {
+                ProgressView("Importing \(name)…")
+                    .padding(20)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .alert(figmaReport?.title ?? "", isPresented: Binding(get: { figmaReport != nil }, set: { if !$0 { figmaReport = nil } })) {
+            Button("OK") { figmaReport = nil }
+        } message: {
+            Text(figmaReport?.message ?? "")
+        }
         // Saves the file a second after each change.
         .background { AutosaveReader(status: $saveStatus) }
         .onChange(of: sidebarVisibility) { _, visibility in
@@ -213,20 +233,44 @@ struct DocumentWindow: View {
         return true
     }
 
-    /// Asks for image and SVG files and places them in the middle of the canvas.
+    /// Asks for image, SVG or Figma files. Images and SVGs go in the middle of the canvas;
+    /// a Figma file's pages become new canvases.
     private func importFiles() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image, .svg]
+        panel.allowedContentTypes = [.image, .svg, .figmaDocument]
         panel.allowsMultipleSelection = true
-        panel.message = "Choose images or SVG files to place on the canvas"
+        panel.message = "Choose images, SVG files or a Figma file"
         panel.prompt = "Import"
         guard panel.runModal() == .OK else { return }
+        if let figma = panel.urls.first(where: { $0.pathExtension.lowercased() == "fig" }) {
+            importFigma(figma)
+            return
+        }
         let items = ImportedItem.read(panel.urls)
         if items.isEmpty {
             NSSound.beep()
             return
         }
         document.addImports(items, at: camera.visibleMiddle, undoManager: undoManager)
+    }
+
+    /// Reads a Figma file away from the main thread, adds its pages as canvases, and says
+    /// what couldn't come across.
+    private func importFigma(_ url: URL) {
+        importingFigma = url.deletingPathExtension().lastPathComponent
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try FigmaImporter.importFile(at: url) }
+            }.value
+            importingFigma = nil
+            switch result {
+            case .success(let imported):
+                document.addImportedPages(imported.pages, images: imported.images, undoManager: undoManager)
+                figmaReport = FigmaImportSummary(report: imported.report, pageCount: imported.pages.count)
+            case .failure(let error):
+                NSApp.presentError(error)
+            }
+        }
     }
 
     static func isReturnKey(_ event: NSEvent) -> Bool { event.keyCode == 36 || event.keyCode == 76 }

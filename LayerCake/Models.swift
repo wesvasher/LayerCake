@@ -707,6 +707,18 @@ final class DesignDocument {
         return page.id
     }
 
+    /// Adds the canvases made from a Figma file after the others, with their images, as one
+    /// undo step, and shows the first.
+    func addImportedPages(_ imported: [Page], images newImages: [UUID: ImageAsset], undoManager: UndoManager?) {
+        guard let first = imported.first else { return }
+        images.merge(newImages) { existing, _ in existing }
+        changeStructure(actionName: "Import Figma File", undoManager: undoManager) {
+            pages.append(contentsOf: imported)
+            currentPageID = first.id
+            selection = nil
+        }
+    }
+
     /// Sets the current page's canvas color, or nil for the app's own grey.
     func setCanvasBackground(_ color: Color.Resolved?, undoManager: UndoManager?) {
         guard currentPage.background != color else { return }

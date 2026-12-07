@@ -9,11 +9,19 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "2"
+packages:
+  # Figma files compress their document with zstd, which macOS doesn't provide.
+  zstd:
+    url: https://github.com/facebook/zstd
+    exactVersion: 1.5.7
 targets:
   LayerCake:
     type: application
     platform: macOS
     sources: [LayerCake]
+    dependencies:
+      - package: zstd
+        product: libzstd
     info:
       path: LayerCake/Info.plist
       properties:

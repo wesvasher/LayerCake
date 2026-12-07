@@ -2726,3 +2726,89 @@ struct TextToolTests {
         #expect(decoded.kind == .text)
     }
 }
+
+@MainActor
+struct FigmaImportTests {
+    private func commands(_ list: [(UInt8, [Float])]) -> Data {
+        var data = Data()
+        for (command, numbers) in list {
+            data.append(command)
+            for n in numbers { withUnsafeBytes(of: n.bitPattern.littleEndian) { data.append(contentsOf: $0) } }
+        }
+        return data
+    }
+
+    @Test func pathCommandsBecomeSubpaths() {
+        let data = commands([(1, [0, 0]), (2, [10, 0]), (4, [12, 2, 12, 8, 10, 10]), (2, [0, 0]), (0, []),
+                             (1, [20, 20]), (3, [25, 30, 30, 20])])
+        let subpaths = FigmaImporter.subpaths(fromCommands: data)
+        #expect(subpaths.count == 2)
+        // The closing point repeats the first, so it's folded away.
+        #expect(subpaths[0].isClosed)
+        #expect(subpaths[0].nodes.map(\.point) == [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10)])
+        #expect(subpaths[0].nodes[1].handleOut == CGPoint(x: 12, y: 2))
+        #expect(subpaths[0].nodes[2].handleIn == CGPoint(x: 12, y: 8))
+        // A quadratic curve becomes the matching cubic one.
+        #expect(!subpaths[1].isClosed)
+        let out = try? #require(subpaths[1].nodes[0].handleOut)
+        #expect(abs((out?.x ?? 0) - 23.333) < 0.01 && abs((out?.y ?? 0) - 26.667) < 0.01)
+    }
+
+    @Test func transformsBecomePositionTurnAndMirror() {
+        let size = CGSize(width: 40, height: 20)
+        let plain = FigmaImporter.place(CGAffineTransform(translationX: 5, y: 7), size: size)
+        #expect(plain.frame == CGRect(x: 5, y: 7, width: 40, height: 20))
+        #expect(plain.rotation == 0 && !plain.flipX)
+        // Turned 90° clockwise around the top-left corner at (100, 0).
+        let turned = FigmaImporter.place(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 0), size: size)
+        #expect(abs(turned.rotation - 90) < 0.001)
+        #expect(abs(turned.frame.midX - 90) < 0.001 && abs(turned.frame.midY - 20) < 0.001)
+        let mirrored = FigmaImporter.place(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 40, ty: 0), size: size)
+        #expect(mirrored.flipX && mirrored.rotation == 0)
+        #expect(mirrored.frame == CGRect(x: 0, y: 0, width: 40, height: 20))
+    }
+
+    @Test func figmaStyleNamesBecomeWeights() {
+        #expect(FigmaImporter.weight("Semi Bold") == .semibold)
+        #expect(FigmaImporter.weight("SemiBold Italic") == .semibold)
+        #expect(FigmaImporter.weight("Extra Bold") == .heavy)
+        #expect(FigmaImporter.weight("ExtraLight") == .ultraLight)
+        #expect(FigmaImporter.weight("Light Italic") == .light)
+        #expect(FigmaImporter.weight("Bold") == .bold)
+        #expect(FigmaImporter.weight("Book") == .regular)
+    }
+
+    @Test func notAFigmaFileSaysSo() {
+        #expect(throws: FigmaFile.Failure.self) { try FigmaFile(data: Data("hello".utf8)) }
+    }
+
+    /// A real Figma file, when one has been put in the app's temporary folder.
+    @Test func importsARealFigmaFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Figma.fig")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let start = Date()
+        let result = try FigmaImporter.importFile(at: url)
+        print("Figma import:", result.pages.map(\.name), result.report.artboardCount, "artboards,",
+              result.report.layerCount, "layers,", result.images.count, "images in",
+              String(format: "%.1f", Date().timeIntervalSince(start)), "s")
+        print(FigmaImportSummary(report: result.report, pageCount: result.pages.count).message)
+        #expect(result.pages.count >= 1)
+        #expect(result.report.layerCount > 0)
+        for page in result.pages {
+            for board in page.artboards {
+                // Every layer's group exists on its artboard, and groups' parents do too.
+                let groups = Set(board.groups.map(\.id))
+                #expect(board.layers.allSatisfy { $0.groupID.map(groups.contains) ?? true })
+                #expect(board.groups.allSatisfy { $0.parentID.map(groups.contains) ?? true })
+                #expect(board.layers.allSatisfy { $0.imageID.map { result.images[$0] != nil } ?? true })
+            }
+        }
+        let document = DesignDocument()
+        document.addImportedPages(result.pages, images: result.images, undoManager: nil)
+        #expect(document.currentPage.id == result.pages.first?.id)
+        // Survives saving and reading back.
+        let data = try JSONEncoder().encode(document.file)
+        let reread = try DesignFile.decoded(from: data)
+        #expect(reread.pages.count == document.pages.count)
+    }
+}
