@@ -168,6 +168,7 @@ struct LayersPanel: View {
                         isHovered: hoveredRow == row.id,
                         dropZone: dropTarget?.row == row.id ? dropTarget?.zone : nil,
                         sparks: sparks?.item == row.id ? sparks?.id : nil,
+                        isRenaming: document.renamingID == row.id,
                         actions: actions(for: row, in: rows)
                     )
                     // Over the rows around it, so its sparks aren't covered.
@@ -175,7 +176,11 @@ struct LayersPanel: View {
                     .onHover { inside in
                         if inside { hoveredRow = row.id } else if hoveredRow == row.id { hoveredRow = nil }
                     }
-                    .onTapGesture { select(row, in: rows) }
+                    .onTapGesture {
+                        select(row, in: rows)
+                        // A double-click names it right there.
+                        if RenamableName.isDoubleClick { document.renamingID = row.id }
+                    }
                     // Rows are dragged with a plain gesture rather than system drag and drop,
                     // which would take the mouse from the arrow, padlock and eye buttons.
                     .gesture(rowDrag(for: row, in: rows))
@@ -263,13 +268,16 @@ struct LayersPanel: View {
             toggleLocked: {
                 let locked = document.artboard(withID: document.focusedArtboardID ?? UUID())?.layerOrGroupLocked(row.id) ?? false
                 document.setLocked(row.id, !locked, undoManager: undoManager)
-            }
+            },
+            rename: { document.renameItem(row.id, to: $0, undoManager: undoManager) },
+            endRenaming: { document.endRenaming(row.id) }
         )
     }
 
     /// What right-clicking a row offers.
     @ViewBuilder
     private func rowMenu(for row: LayerRowItem) -> some View {
+        Button("Rename", systemImage: "character.cursor.ibeam") { document.renamingID = row.id }
         Button("Zoom to Layer", systemImage: "scope") {
             // Selects it too, unless it's already part of the selection.
             if !document.selectedItemIDs.contains(row.id) {
@@ -431,12 +439,16 @@ struct LayerRow: View {
     let dropZone: DropZone?
     /// Set while sparks fly from the name, a new value for each burst.
     var sparks: UUID? = nil
+    /// Whether its name is being typed.
+    var isRenaming = false
     let actions: Actions
 
     struct Actions {
         let toggleExpanded: () -> Void
         let toggleHidden: () -> Void
         let toggleLocked: () -> Void
+        let rename: (String) -> Void
+        let endRenaming: () -> Void
     }
 
     enum DropZone {
@@ -455,10 +467,8 @@ struct LayerRow: View {
                 .font(.system(size: Self.fontSize))
                 .foregroundStyle(.secondary)
                 .frame(width: 16)
-            Text(row.node.name)
-                .font(.system(size: Self.fontSize))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            RenamableName(name: row.node.name, isRenaming: isRenaming, font: .system(size: Self.fontSize),
+                          rename: actions.rename, finish: actions.endRenaming)
                 .overlay {
                     if let sparks {
                         SparkBurst().id(sparks)

@@ -3045,3 +3045,32 @@ struct FigmaComponentImportTests {
         #expect(frames[1].origin.x > frames[0].canvasFrame.maxX)
     }
 }
+
+@MainActor
+struct RenameInPanelTests {
+    @Test func renamesArtboardsGroupsAndLayersUndoably() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        let artboard = document.artboards[0].id
+        let layers = document.artboards[0].layers.map(\.id)
+        let group = try #require(document.group([layers[0]], undoManager: nil))
+        document.renameItem(artboard, to: "Home", undoManager: undo)
+        document.renameItem(group, to: "Header", undoManager: undo)
+        document.renameItem(layers[1], to: "Logo", undoManager: undo)
+        #expect(document.artboard(withID: artboard)?.name == "Home")
+        #expect(document.artboards[0].group(withID: group)?.name == "Header")
+        #expect(document.layer(withID: layers[1])?.name == "Logo")
+        undo.undo()
+        #expect(document.layer(withID: layers[1])?.name != "Logo")
+    }
+
+    @Test func endingAnOldRenameLeavesANewOneAlone() {
+        let document = DesignDocument()
+        let first = UUID(), second = UUID()
+        document.renamingID = second
+        document.endRenaming(first)
+        #expect(document.renamingID == second)
+        document.endRenaming(second)
+        #expect(document.renamingID == nil)
+    }
+}

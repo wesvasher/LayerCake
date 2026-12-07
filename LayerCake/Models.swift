@@ -325,6 +325,25 @@ final class DesignDocument {
         }
     }
 
+    /// The canvas, artboard, group or layer whose name is being typed in a panel, if any.
+    var renamingID: UUID?
+
+    /// Stops renaming `id`, unless something else has started being renamed since.
+    func endRenaming(_ id: UUID) {
+        if renamingID == id { renamingID = nil }
+    }
+
+    /// Renames an artboard, a group or a layer, as one undo step.
+    func renameItem(_ id: UUID, to name: String, undoManager: UndoManager?) {
+        if artboard(withID: id) != nil {
+            updateArtboard(id, actionName: "Rename Artboard", undoManager: undoManager) { $0.name = name }
+        } else if layer(withID: id) != nil {
+            updateLayer(id, actionName: "Rename Layer", undoManager: undoManager) { $0.name = name }
+        } else {
+            renameGroup(id, to: name, undoManager: undoManager)
+        }
+    }
+
     /// The vector layer whose points are being edited on the canvas, if any.
     private(set) var editingVectorID: Layer.ID?
     /// The points selected while editing a vector.

@@ -54,20 +54,16 @@ struct SidebarHeader: View {
     }
 }
 
-/// Every page in the document. Click one to show it on the canvas; + adds a page.
-/// Double-click a page, or use its context menu, to rename it.
+/// Every page in the document. Click one to show it on the canvas; + adds a page, ready
+/// to name. Double-click a page, or use its context menu, to rename it.
 private struct PagesSection: View {
     let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
 
-    @State private var renamingPageID: Page.ID?
-    @State private var draftName = ""
-    @FocusState private var nameFieldFocused: Bool
-
     var body: some View {
         VStack(spacing: 0) {
             SidebarHeader(title: "Canvases", addHelp: "New Canvas") {
-                document.addPage(undoManager: undoManager)
+                document.renamingID = document.addPage(undoManager: undoManager)
             }
             List(selection: Binding(
                 get: { document.currentPageID },
@@ -84,7 +80,7 @@ private struct PagesSection: View {
                         row(for: page)
                             .tag(page.id)
                             .contextMenu {
-                                Button("Rename") { startRenaming(page) }
+                                Button("Rename") { document.renamingID = page.id }
                                 Button("Delete Canvas", role: .destructive) {
                                     document.deletePage(page.id, undoManager: undoManager)
                                 }
@@ -97,37 +93,22 @@ private struct PagesSection: View {
         }
     }
 
-    @ViewBuilder
     private func row(for page: Page) -> some View {
-        if renamingPageID == page.id {
-            TextField("Canvas Name", text: $draftName)
-                .textFieldStyle(.plain)
-                .focused($nameFieldFocused)
-                .onSubmit { finishRenaming(page) }
-                .onExitCommand { renamingPageID = nil }
-                .onChange(of: nameFieldFocused) { _, focused in
-                    if !focused { finishRenaming(page) }
-                }
-        } else {
-            Label(page.name, systemImage: LayersPanel.canvasSymbol)
-                .simultaneousGesture(TapGesture(count: 2).onEnded { startRenaming(page) })
+        Label {
+            RenamableName(name: page.name, isRenaming: document.renamingID == page.id) {
+                document.renamePage(page.id, to: $0, undoManager: undoManager)
+            } finish: {
+                document.endRenaming(page.id)
+            }
+        } icon: {
+            Image(systemName: LayersPanel.canvasSymbol)
         }
-    }
-
-    private func startRenaming(_ page: Page) {
-        draftName = page.name
-        renamingPageID = page.id
-        nameFieldFocused = true
-    }
-
-    private func finishRenaming(_ page: Page) {
-        guard renamingPageID == page.id else { return }
-        document.renamePage(page.id, to: draftName, undoManager: undoManager)
-        renamingPageID = nil
+        .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = page.id })
     }
 }
 
-/// The current page's frames. Click one to select it; + adds a frame.
+/// The current page's frames. Click one to select it; + adds a frame, ready to name.
+/// Double-click a frame, or use its context menu, to rename it.
 private struct FramesSection: View {
     let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
@@ -135,12 +116,24 @@ private struct FramesSection: View {
     var body: some View {
         VStack(spacing: 0) {
             SidebarHeader(title: "Artboards", addHelp: "New Artboard") {
-                document.addArtboard(undoManager: undoManager)
+                document.renamingID = document.addArtboard(undoManager: undoManager)
             }
             List(selection: frameSelection) {
                 ForEach(document.frames) { artboard in
-                    Label(artboard.name, systemImage: LayersPanel.frameSymbol)
-                        .tag(artboard.id)
+                    Label {
+                        RenamableName(name: artboard.name, isRenaming: document.renamingID == artboard.id) {
+                            document.renameItem(artboard.id, to: $0, undoManager: undoManager)
+                        } finish: {
+                            document.endRenaming(artboard.id)
+                        }
+                    } icon: {
+                        Image(systemName: LayersPanel.frameSymbol)
+                    }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = artboard.id })
+                    .tag(artboard.id)
+                    .contextMenu {
+                        Button("Rename") { document.renamingID = artboard.id }
+                    }
                 }
             }
             .listStyle(.sidebar)
