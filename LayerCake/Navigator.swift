@@ -250,7 +250,7 @@ struct CanvasNavigator: View {
         let origin = map.point(for: world.origin)
         return ZStack(alignment: .topLeading) {
             ForEach(page.artboards) { board in
-                ArtboardPreview(artboard: board, images: images)
+                ArtboardPreview(artboard: board, images: images, zoom: map.scale)
                     .offset(x: board.origin.x - world.minX, y: board.origin.y - world.minY)
             }
         }
@@ -280,12 +280,16 @@ struct CanvasNavigator: View {
 struct ArtboardPreview: View {
     let artboard: Artboard
     let images: [UUID: ImageAsset]
+    /// How much it's shrunk where it's shown, so its bitmap is drawn no bigger than needed.
+    var zoom: CGFloat = 1
     @Environment(\.componentLibrary) private var library
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        // One picture per artboard, redrawn only when the artboard changes, so moving
-        // around the canvas doesn't redraw every layer on the page.
-        FlatArtboardView(artboard: artboard, images: images, library: library)
+        // One picture per artboard, drawn in the background and redrawn only when the
+        // artboard changes, so moving around the canvas doesn't redraw every layer on the page.
+        FlatArtboardView(artboard: artboard, images: images, library: library,
+                         pixelScale: ArtboardRasterCache.pixelScale(zoom: zoom, displayScale: displayScale))
             .equatable()
             .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
     }

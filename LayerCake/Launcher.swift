@@ -277,7 +277,7 @@ struct PagePreview: View {
         let scale = min(size.width / world.width, size.height / world.height)
         ZStack(alignment: .topLeading) {
             ForEach(page.artboards) { board in
-                ArtboardPreview(artboard: board, images: images)
+                ArtboardPreview(artboard: board, images: images, zoom: scale)
                     .offset(x: board.origin.x - world.minX, y: board.origin.y - world.minY)
             }
         }

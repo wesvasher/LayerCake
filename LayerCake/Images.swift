@@ -1,4 +1,5 @@
 import ImageIO
+import Synchronization
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -70,14 +71,14 @@ enum ImageImport {
 
 /// Decoded images for drawing, kept so each is decoded only once. Image IDs never
 /// change what they point at, so entries never go stale.
-@MainActor
-final class ImageCache {
-    static let shared = ImageCache()
-    private var images: [UUID: CGImage] = [:]
+/// Safe to use from any thread, as artboards are drawn in the background.
+final class ImageCache: Sendable {
+    nonisolated static let shared = ImageCache()
+    private let images = Mutex<[UUID: CGImage]>([:])
 
     /// The full-resolution picture, turned the right way up.
-    func image(_ id: UUID, asset: ImageAsset) -> CGImage? {
-        if let image = images[id] { return image }
+    nonisolated func image(_ id: UUID, asset: ImageAsset) -> CGImage? {
+        if let image = images.withLock({ $0[id] }) { return image }
         guard let source = CGImageSourceCreateWithData(asset.data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -85,7 +86,7 @@ final class ImageCache {
             kCGImageSourceThumbnailMaxPixelSize: max(asset.pixelSize.width, asset.pixelSize.height),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        images[id] = image
+        images.withLock { $0[id] = image }
         return image
     }
 }

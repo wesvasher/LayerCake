@@ -299,11 +299,27 @@ enum AlignEdge: CaseIterable {
     }
 }
 
-/// What's selected: shapes and groups on one artboard, or one whole artboard.
+/// What's selected: shapes and groups on one artboard, one whole artboard, or a mix of
+/// frames and loose shapes picked together on the canvas.
 enum Selection: Hashable {
     /// The IDs of selected shapes and groups. Never empty.
     case items(Set<UUID>)
     case artboard(Artboard.ID)
+    /// Frames and loose shapes and groups on the canvas, chosen together by dragging a box
+    /// on the canvas or with Select All. Always more than one thing, with at least one frame;
+    /// see `init(frames:items:)`.
+    case multiple(frames: Set<Artboard.ID>, items: Set<UUID>)
+
+    /// The selection for these frames and loose canvas items: nil for nothing, the items
+    /// alone, a lone frame, or else both together.
+    init?(frames: Set<Artboard.ID>, items: Set<UUID>) {
+        switch (frames.count, items.isEmpty) {
+        case (0, true): return nil
+        case (0, false): self = .items(items)
+        case (1, true): self = .artboard(frames.first!)
+        default: self = .multiple(frames: frames, items: items)
+        }
+    }
 }
 
 /// The open design: its pages, which page is showing, and what's selected.
@@ -576,6 +592,25 @@ final class DesignDocument {
         set { selection = newValue.map(Selection.artboard) }
     }
 
+    /// Every selected frame: the selected one, or those in a mixed selection.
+    var selectedFrameIDs: Set<Artboard.ID> {
+        switch selection {
+        case .artboard(let id): [id]
+        case .multiple(let frames, _): frames
+        default: []
+        }
+    }
+
+    /// The shapes and groups drawn as selected: the selected items, or the loose ones in a
+    /// mixed selection.
+    var highlightedItemIDs: Set<UUID> {
+        switch selection {
+        case .items(let ids): ids
+        case .multiple(_, let items): items
+        default: []
+        }
+    }
+
     /// The artboard the Layers panel lists: the selected artboard, else the one holding
     /// the selected layer. With nothing selected it's the canvas: its canvas board, or nil
     /// when nothing is loose on it yet (see `isCanvasFocused`).
@@ -584,7 +619,7 @@ final class DesignDocument {
         case .artboard(let id): return id
         case .items(let ids):
             return ids.lazy.compactMap { self.locate(item: $0) }.first.map { pages[$0.page].artboards[$0.artboard].id }
-        case nil: return canvasBoard?.id
+        case .multiple, nil: return canvasBoard?.id
         }
     }
 
@@ -1208,7 +1243,7 @@ final class DesignDocument {
             } else {
                 selectedItemIDs = artboard.normalized(Set(ids.map { artboard.parentID(of: $0) ?? $0 }))
             }
-        case .artboard:
+        case .artboard, .multiple:
             selection = nil
         case nil:
             break

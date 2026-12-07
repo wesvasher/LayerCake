@@ -142,7 +142,7 @@ struct ComponentThumbnail: View {
     var body: some View {
         let box = CGSize(width: size.width - inset * 2, height: size.height - inset * 2)
         let scale = min(box.width / max(component.size.width, 1), box.height / max(component.size.height, 1), 1)
-        ArtboardPreview(artboard: component, images: images)
+        ArtboardPreview(artboard: component, images: images, zoom: scale)
             .scaleEffect(scale, anchor: .topLeading)
             .frame(width: component.size.width * scale, height: component.size.height * scale, alignment: .topLeading)
             .clipped()

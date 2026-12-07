@@ -114,6 +114,8 @@ struct DocumentWindow: View {
         // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
+        // Edit → Cut, Copy, Paste, Delete and Select All, for frames and shapes alike.
+        .focusedSceneValue(\.clipboardActions, clipboardActions)
         // Edit → Create Component (⌥⌘K), Detach Instance (⌥⌘B) and Go to Component.
         .focusedSceneValue(\.componentActions, componentActions)
         // Object → Resize to Fit (⌥⇧⌘R), for the selected frame.
@@ -181,6 +183,20 @@ struct DocumentWindow: View {
         )
     }
 
+    private var clipboardActions: ClipboardActions {
+        ClipboardActions(
+            selection: document.selection,
+            cut: { document.cutSelection(undoManager: undoManager) },
+            copy: { if !document.copySelection() { NSSound.beep() } },
+            paste: {
+                let visible = camera.viewport.visibleRect(in: camera.canvasSize)
+                if !document.pasteFromPasteboard(visibleRect: visible, undoManager: undoManager) { NSSound.beep() }
+            },
+            delete: { document.deleteSelection(undoManager: undoManager) },
+            selectAll: { document.selectAll() }
+        )
+    }
+
     private var selectionActions: SelectionActions? {
         let items = document.selectedItemIDs
         guard !items.isEmpty else { return nil }
@@ -226,6 +242,11 @@ struct DocumentWindow: View {
                 penDraft.nodes.removeLast()
                 return true
             }
+        }
+        // Delete removes whatever's selected: shapes, frames, or both.
+        if event.keyCode == 51 || event.keyCode == 117, document.selection != nil {
+            document.deleteSelection(undoManager: undoManager)
+            return true
         }
         if event.keyCode == NSEvent.escapeKeyCode {
             if tool != .move {
@@ -352,10 +373,13 @@ struct CanvasView: View {
     @State private var shapeMove: ShapeMove?
     /// The canvas view's size, for fitting a zoomed-to rectangle.
     @State private var canvasSize: CGSize = .zero
+    /// A selection box being dragged out on empty canvas.
+    @State private var marquee: Marquee?
     /// The floating panels, each open or collapsed to its title bar.
     @Binding var layersCollapsed: Bool
     @Binding var designCollapsed: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     /// Where the floating panels sit, so canvas scrolling leaves them alone.
     @State private var layersPanelFrame = CGRect.null
     @State private var designPanelFrame = CGRect.null
@@ -409,6 +433,9 @@ struct CanvasView: View {
         CanvasBackground.color(document.currentPage.background)
             .contentShape(Rectangle())
             .onTapGesture { document.selection = nil }
+            // Dragging on empty canvas draws a box that selects the frames and loose shapes
+            // it touches; with ⇧ they're added to what's already selected.
+            .gesture(marqueeGesture)
             // An overlay doesn't take part in layout, so artboards can sit
             // anywhere, including off screen, without resizing the canvas.
             .overlay(alignment: .topLeading) {
@@ -418,6 +445,17 @@ struct CanvasView: View {
                     .offset(viewport.pan)
             }
             .overlay(alignment: .topLeading) { frameLabels }
+            .overlay(alignment: .topLeading) {
+                if let marquee {
+                    let rect = marquee.screenRect
+                    Rectangle()
+                        .fill(Color.accentColor.opacity(0.08))
+                        .strokeBorder(Color.accentColor, lineWidth: 1)
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                        .allowsHitTesting(false)
+                }
+            }
             .clipped()
             // The frame under the pointer gets its live layers before a click can reach it.
             .onContinuousHover(coordinateSpace: .local) { phase in
@@ -628,17 +666,38 @@ struct CanvasView: View {
     private var artboards: some View {
         let live = liveArtboardIDs
         let library = document.componentLibrary
+        // Flat frames are bitmaps drawn at this many pixels per point.
+        let pixelScale = ArtboardRasterCache.pixelScale(zoom: viewport.zoom, displayScale: displayScale)
         // Frames well off screen aren't drawn at all, unless something is going on in them.
         let shown = viewport.visibleRect(in: canvasSize).insetBy(dx: -200 / viewport.zoom, dy: -200 / viewport.zoom)
         return ZStack(alignment: .topLeading) {
             ForEach(document.artboards.filter { $0.isCanvas || live.contains($0.id) || $0.canvasFrame.intersects(shown) }) { artboard in
-                artboardView(artboard, isLive: artboard.isCanvas || live.contains(artboard.id), library: library)
+                artboardView(artboard, isLive: artboard.isCanvas || live.contains(artboard.id), library: library,
+                             pixelScale: pixelScale)
                     .offset(x: artboard.origin.x, y: artboard.origin.y)
                     .zIndex(shapeMove?.source == artboard.id ? 1 : 0)
             }
         }
         // Instances in live layers draw from this.
         .environment(\.componentLibrary, library)
+    }
+
+    /// Drags out a selection box on empty canvas with the move tool, selecting as it goes.
+    private var marqueeGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .local)
+            .onChanged { value in
+                guard tool == .move else { return }
+                if marquee == nil {
+                    let keep: (frames: Set<Artboard.ID>, items: Set<UUID>) = NSEvent.modifierFlags.contains(.shift) ? document.canvasSelection : ([], [])
+                    marquee = Marquee(start: value.startLocation, end: value.location, keptFrames: keep.frames, keptItems: keep.items)
+                }
+                marquee?.end = value.location
+                guard let marquee else { return }
+                let hits = document.marqueeHits(marquee.canvasRect(viewport))
+                let selection = Selection(frames: marquee.keptFrames.union(hits.frames), items: marquee.keptItems.union(hits.items))
+                if selection != document.selection { document.selection = selection }
+            }
+            .onEnded { _ in marquee = nil }
     }
 
     /// A click on a frame drawn flat: selects the shape under the pointer, as clicking its
@@ -674,15 +733,15 @@ struct CanvasView: View {
     }
 
     @ViewBuilder
-    private func artboardView(_ artboard: Artboard, isLive: Bool, library: ComponentLibrary) -> some View {
-        let isSelected = document.selectedArtboardID == artboard.id
+    private func artboardView(_ artboard: Artboard, isLive: Bool, library: ComponentLibrary, pixelScale: CGFloat) -> some View {
+        let isSelected = document.selectedFrameIDs.contains(artboard.id)
         let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
         let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
         if artboard.isCanvas {
             // Loose shapes: no edges to highlight, move or resize.
             ArtboardView(artboard: artboard, document: document, camera: camera) { shapeMove = $0 }
         } else if !isLive {
-            FlatArtboardView(artboard: artboard, images: document.images, library: library)
+            FlatArtboardView(artboard: artboard, images: document.images, library: library, pixelScale: pixelScale)
                 .equatable()
                 .clipped()
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
@@ -700,7 +759,8 @@ struct CanvasView: View {
                 // drag, which wins over this one, so dragging a shape still moves just the shape.
                 .gesture(frameMoveGesture(for: artboard))
                 .overlay(alignment: .topLeading) {
-                    if isSelected { frameHandles(for: artboard) }
+                    // Only a frame selected on its own can be resized.
+                    if document.selectedArtboardID == artboard.id { frameHandles(for: artboard) }
                 }
         }
     }
@@ -708,9 +768,12 @@ struct CanvasView: View {
     /// Every frame's name, just above its top-left corner. Drawn outside the zoomed
     /// canvas, so names stay the same size and sharp at any zoom, like Figma's.
     private var frameLabels: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(document.frames) { artboard in
-                frameLabel(artboard)
+        // Labels of frames well out of view aren't laid out at all.
+        let shown = viewport.visibleRect(in: canvasSize).insetBy(dx: -200 / viewport.zoom, dy: -200 / viewport.zoom)
+        let scheme = CanvasBackground.colorScheme(for: document.currentPage.background) ?? colorScheme
+        return ZStack(alignment: .topLeading) {
+            ForEach(document.frames.filter { $0.canvasFrame.intersects(shown) }) { artboard in
+                frameLabel(artboard, colorScheme: scheme)
                     .offset(x: artboard.origin.x * viewport.zoom + viewport.pan.width,
                             y: artboard.origin.y * viewport.zoom + viewport.pan.height)
             }
@@ -719,14 +782,14 @@ struct CanvasView: View {
 
     /// A frame's name. Click it to select the frame, or drag it to move the frame.
     /// A name longer than the frame is on screen is cut short.
-    private func frameLabel(_ artboard: Artboard) -> some View {
-        let isSelected = document.selectedArtboardID == artboard.id
+    private func frameLabel(_ artboard: Artboard, colorScheme: ColorScheme) -> some View {
+        let isSelected = document.selectedFrameIDs.contains(artboard.id)
         let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
         return Text(artboard.name)
             .font(.system(size: 11))
             .foregroundStyle(isSelected || isHovered ? Color.frameLabelHighlight : Color.secondary)
             // Light on a dark canvas, dark on a light one.
-            .environment(\.colorScheme, CanvasBackground.colorScheme(for: document.currentPage.background) ?? colorScheme)
+            .environment(\.colorScheme, colorScheme)
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: max(artboard.size.width * viewport.zoom, 24), alignment: .leading)
@@ -822,6 +885,26 @@ struct CanvasView: View {
                 }
                 frameResizeOrigin = nil
             }
+    }
+}
+
+/// A selection box being dragged out on the canvas, in the canvas view's points, and
+/// what was selected before it when it was started with ⇧.
+struct Marquee: Equatable {
+    var start: CGPoint
+    var end: CGPoint
+    var keptFrames: Set<Artboard.ID>
+    var keptItems: Set<UUID>
+
+    var screenRect: CGRect {
+        CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
+    }
+
+    /// The box on the canvas.
+    func canvasRect(_ viewport: CanvasViewport) -> CGRect {
+        let rect = screenRect
+        return CGRect(origin: viewport.canvasPoint(for: rect.origin),
+                      size: CGSize(width: rect.width / viewport.zoom, height: rect.height / viewport.zoom))
     }
 }
 
@@ -999,7 +1082,7 @@ struct ArtboardView: View {
     /// The selected shapes and groups on this artboard, each with its outline: a shape's
     /// own box and turn, or the upright box around a group.
     private var selectionBounds: [(id: UUID, bounds: CGRect, rotation: CGFloat)] {
-        document.selectedItemIDs.compactMap { id in
+        document.highlightedItemIDs.compactMap { id in
             if let layer = artboard.layers.first(where: { $0.id == id }) { return (id, layer.frame, layer.rotation) }
             return artboard.bounds(of: id).map { (id, $0, 0) }
         }
@@ -1619,6 +1702,8 @@ struct InspectorView: View {
                 } else if document.selectedItemIDs.count > 1 {
                     NameHeader(title: "\(document.selectedItemIDs.count) items selected")
                     PositionSection(document: document, items: document.selectedItemIDs)
+                } else if case .multiple(let frames, let items) = document.selection {
+                    NameHeader(title: "\(frames.count + items.count) items selected")
                 } else if let artboard = document.selectedArtboard {
                     artboardSettings(artboard)
                 } else {

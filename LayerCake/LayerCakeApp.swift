@@ -43,7 +43,10 @@ struct LayerCakeApp: App {
             CommandGroup(replacing: .importExport) {
                 ImportCommand()
             }
-            CommandGroup(after: .pasteboard) {
+            // Cut, Copy, Paste, Delete and Select All work on the canvas as well as on text.
+            CommandGroup(replacing: .pasteboard) {
+                ClipboardCommands()
+                Divider()
                 SelectionCommands()
                 ComponentCommands()
                 ResizeToFitCommand()
@@ -75,6 +78,8 @@ struct LayerCakeApp: App {
 extension FocusedValues {
     /// Duplicate, Group and Ungroup for the focused window's selection; nil when nothing is selected.
     @Entry var selectionActions: SelectionActions?
+    /// Cut, Copy, Paste, Delete and Select All for the focused window's canvas.
+    @Entry var clipboardActions: ClipboardActions?
     /// Create Component, Detach Instance and Go to Component for the focused window's selection.
     @Entry var componentActions: ComponentActions?
     /// Resizes the focused window's selected frame to fit its contents; nil when no frame is selected.
