@@ -24,6 +24,8 @@ struct DesignFile: Codable, Sendable, Equatable {
     var documentID: UUID? = nil
     /// The window's layout when it was saved. Missing in older files.
     var viewState: ViewState? = nil
+    /// Gradients saved to use again. Missing in older files, and left out when there are none.
+    var gradients: [SavedGradient]? = nil
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
@@ -69,7 +71,8 @@ extension DesignDocument: @MainActor Document {
             currentPageID: currentPageID,
             images: saved.isEmpty ? nil : Dictionary(uniqueKeysWithValues: saved.map { ($0.key.uuidString, $0.value) }),
             documentID: documentID,
-            viewState: viewState
+            viewState: viewState,
+            gradients: savedGradients.isEmpty ? nil : savedGradients
         )
     }
 
@@ -99,7 +102,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector, text, componentID, overrides
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector, text, componentID, overrides, gradient, solidFill
     }
 
     init(from decoder: Decoder) throws {
@@ -129,6 +132,8 @@ extension Layer: Codable {
             componentID: try c.decodeIfPresent(UUID.self, forKey: .componentID),
             overrides: try c.decodeIfPresent([String: LayerOverride].self, forKey: .overrides) ?? [:]
         )
+        gradient = try c.decodeIfPresent(LayerGradient.self, forKey: .gradient)
+        solidFill = try c.decodeIfPresent(Bool.self, forKey: .solidFill) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -158,6 +163,8 @@ extension Layer: Codable {
         if cornerSmoothing != Layer.iOSCornerSmoothing { try c.encode(cornerSmoothing, forKey: .cornerSmoothing) }
         try c.encodeIfPresent(vector, forKey: .vector)
         try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(gradient, forKey: .gradient)
+        if solidFill { try c.encode(solidFill, forKey: .solidFill) }
         try c.encodeIfPresent(componentID, forKey: .componentID)
         if !overrides.isEmpty { try c.encode(overrides, forKey: .overrides) }
     }

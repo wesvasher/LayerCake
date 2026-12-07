@@ -90,11 +90,6 @@ struct HSBColor: Equatable {
 }
 
 /// How the picker spells a color out underneath, as Figma's menu offers.
-enum ColorFormat: String, CaseIterable, Identifiable {
-    case hex = "Hex", rgb = "RGB", hsb = "HSB"
-    var id: Self { self }
-}
-
 /// A color picker like Figma's: a square of saturation across and brightness down for the
 /// current hue, a hue slider, an opacity slider, an eyedropper, and the color written out
 /// as hex, RGB or HSB with its opacity.
@@ -102,9 +97,7 @@ struct ColorPalette: View {
     @Binding var color: Color
     /// What's being edited. Set from `color` when it changes from outside.
     @State private var hsb = HSBColor(hue: 0, saturation: 0, brightness: 0)
-    @AppStorage("colorFormat") private var format = ColorFormat.hex
 
-    static let width: CGFloat = 240
     private static let margin: CGFloat = 16
 
     var body: some View {
@@ -142,10 +135,11 @@ struct ColorPalette: View {
                     .accessibilityLabel("Opacity")
                 }
             }
-            ColorValueRow(hsb: $hsb, format: $format)
+            ColorValueRow(hsb: $hsb)
         }
         .padding(Self.margin)
-        .frame(width: Self.width)
+        // As wide as the `PaletteContainer` around it.
+        .frame(maxWidth: .infinity)
         .font(.system(size: InspectorMetrics.fontSize))
         .onAppear { load(color) }
         .onChange(of: color) { _, new in
@@ -265,62 +259,85 @@ struct Checkerboard: View {
     }
 }
 
-/// The color written out under the sliders: a menu of formats, then hex or three
-/// numbers, and the opacity as a percentage. Each field takes typing, applied on Return
-/// or on leaving it.
+/// The color written out under the sliders, every way at once: hex, RGB, HSB and the
+/// opacity as a percentage, each group named underneath. Each field takes typing, applied
+/// on Return or on leaving it, and the number fields scrub with a middle-button drag sideways.
 private struct ColorValueRow: View {
     @Binding var hsb: HSBColor
-    @Binding var format: ColorFormat
 
     var body: some View {
-        HStack(spacing: 6) {
-            Menu {
-                Picker("Format", selection: $format) {
-                    ForEach(ColorFormat.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                Text(format.rawValue)
+        // One row when there's room; in a narrow palette, hex and opacity above RGB and HSB.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 6) {
+                hexGroup
+                rgbGroup
+                hsbGroup
+                opacityGroup
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .padding(.horizontal, InspectorMetrics.boxPadding)
-            .frame(height: InspectorMetrics.rowHeight)
-            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
-            .help("Color format")
+            VStack(spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    hexGroup.frame(maxWidth: .infinity)
+                    opacityGroup
+                }
+                HStack(alignment: .top, spacing: 6) {
+                    rgbGroup
+                    hsbGroup
+                }
+            }
+        }
+    }
 
-            HStack(spacing: 0) {
-                switch format {
-                case .hex:
-                    ColorTextField(text: hsb.hex, label: "Hex") { typed in
-                        HSBColor.fromHex(typed, alpha: hsb.alpha, hue: hsb.hue).map { hsb = $0 }
-                    }
-                case .rgb:
-                    let (r, g, b) = hsb.rgb
-                    ForEach(Array([("R", r), ("G", g), ("B", b)].enumerated()), id: \.offset) { index, item in
-                        ColorTextField(text: "\(Int((item.1 * 255).rounded()))", label: item.0) { typed in
-                            guard let n = Double(typed) else { return }
-                            var parts = [r, g, b]
-                            parts[index] = min(max(n, 0), 255) / 255
-                            hsb = HSBColor(red: parts[0], green: parts[1], blue: parts[2], alpha: hsb.alpha, hue: hsb.hue)
-                        }
-                    }
-                case .hsb:
-                    numberField("H", value: hsb.hue * 360, range: 0...360) { hsb.hue = $0 / 360 }
-                    numberField("S", value: hsb.saturation * 100, range: 0...100) { hsb.saturation = $0 / 100 }
-                    numberField("B", value: hsb.brightness * 100, range: 0...100) { hsb.brightness = $0 / 100 }
-                }
-                Divider().frame(height: 14)
-                ColorTextField(text: "\(Int((hsb.alpha * 100).rounded()))", label: "Opacity", width: 34) { typed in
-                    guard let n = Double(typed.replacingOccurrences(of: "%", with: "")) else { return }
-                    hsb.alpha = min(max(n, 0), 100) / 100
-                }
-                Text("%").foregroundStyle(.secondary).padding(.trailing, 6)
+    private var hexGroup: some View {
+        group("Hex") {
+            ColorTextField(text: hsb.hex, label: "Hex") { typed in
+                HSBColor.fromHex(typed, alpha: hsb.alpha, hue: hsb.hue).map { hsb = $0 }
             }
-            .frame(height: InspectorMetrics.rowHeight)
-            .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+        }
+        .frame(minWidth: 76)
+    }
+
+    private var rgbGroup: some View {
+        let (r, g, b) = hsb.rgb
+        return group("RGB") {
+            ForEach(Array([("R", r), ("G", g), ("B", b)].enumerated()), id: \.offset) { index, item in
+                numberField(item.0, value: item.1 * 255, range: 0...255) { n in
+                    var parts = [r, g, b]
+                    parts[index] = n / 255
+                    hsb = HSBColor(red: parts[0], green: parts[1], blue: parts[2], alpha: hsb.alpha, hue: hsb.hue)
+                }
+            }
+        }
+    }
+
+    private var hsbGroup: some View {
+        group("HSB") {
+            numberField("H", value: hsb.hue * 360, range: 0...360) { hsb.hue = $0 / 360 }
+            numberField("S", value: hsb.saturation * 100, range: 0...100) { hsb.saturation = $0 / 100 }
+            numberField("B", value: hsb.brightness * 100, range: 0...100) { hsb.brightness = $0 / 100 }
+        }
+    }
+
+    private var opacityGroup: some View {
+        group("Opacity") {
+            ColorTextField(text: "\(Int((hsb.alpha * 100).rounded()))", label: "Opacity") { typed in
+                guard let n = Double(typed.replacingOccurrences(of: "%", with: "")) else { return }
+                hsb.alpha = min(max(n, 0), 100) / 100
+            }
+            Text("%").foregroundStyle(.secondary).padding(.trailing, 6)
+        }
+        .paletteScrub(hsb.alpha * 100, range: 0...100) { hsb.alpha = $0 / 100 }
+        .frame(width: 64)
+    }
+
+    /// Fields sharing one box, named underneath.
+    private func group(_ title: String, @ViewBuilder fields: () -> some View) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 0) { fields() }
+                .frame(height: InspectorMetrics.rowHeight)
+                .background(IconButtonGroup.fill, in: RoundedRectangle(cornerRadius: InspectorMetrics.boxRadius))
+            Text(title)
+                .font(.system(size: InspectorMetrics.fontSize - 1))
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -330,6 +347,19 @@ private struct ColorValueRow: View {
             guard let n = Double(typed) else { return }
             set(min(max(n, range.lowerBound), range.upperBound))
         }
+        .paletteScrub(value, range: range, set: set)
+        // Room for three digits; narrower and the row moves onto two lines.
+        .frame(minWidth: 34)
+    }
+}
+
+extension View {
+    /// Dragging sideways on this field with the middle mouse button changes its number
+    /// within `range`, a step per point (a tenth with ⇧). The palette's owner folds the
+    /// burst of changes into one undo step, as it does for dragging in the color square.
+    func paletteScrub(_ value: Double, range: ClosedRange<Double>, set: @escaping (Double) -> Void) -> some View {
+        scrubbable(value: value, minimum: range.lowerBound, maximum: range.upperBound,
+                   onBegan: {}, onChanged: { set(Double($0)) }, onEnded: {})
     }
 }
 

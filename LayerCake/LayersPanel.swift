@@ -30,18 +30,20 @@ struct LayersPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var undoManager
 
-    static let width = FloatingPanel.width
+    /// How wide it is; drag its right edge to change it.
+    let width: CGFloat
 
-    init(document: DesignDocument, isCollapsed: Binding<Bool>) {
+    init(document: DesignDocument, isCollapsed: Binding<Bool>, width: CGFloat = FloatingPanel.width) {
         _document = Bindable(document)
         _isCollapsed = isCollapsed
+        self.width = width
     }
 
     var body: some View {
         let artboard = document.focusedArtboardID.flatMap(document.artboard(withID:))
         VStack(spacing: 0) {
             // Nothing selected and nothing loose yet still shows the (empty) canvas.
-            titleBar(frameName: document.isCanvasFocused ? document.currentPage.name : artboard?.name, isCanvas: document.isCanvasFocused)
+            titleBar(frameName: document.isCanvasFocused ? Artboard.canvasName : artboard?.name, isCanvas: document.isCanvasFocused)
                 // Above the list, so a row scrolled up under it can't take its clicks.
                 .zIndex(1)
             if !isCollapsed {
@@ -49,7 +51,7 @@ struct LayersPanel: View {
                 layerList(artboard)
             }
         }
-        .floatingPanel(width: Self.width, isCollapsed: isCollapsed)
+        .floatingPanel(width: width, isCollapsed: isCollapsed)
         .onChange(of: document.layerReveal) { _, reveal in
             if let reveal { show(reveal) }
         }
@@ -97,8 +99,8 @@ struct LayersPanel: View {
         }
     }
 
-    /// Lists every frame on the page, and the canvas when anything sits loose on it;
-    /// choosing one selects it, shows its layers and zooms the canvas to it.
+    /// Lists the canvas, for its loose shapes, then every frame on the page; choosing one
+    /// selects it, shows its layers and zooms the canvas to it.
     private func frameMenu(_ frameName: String, isCanvas: Bool) -> some View {
         Menu {
             Picker("Artboard", selection: Binding(
@@ -109,15 +111,16 @@ struct LayersPanel: View {
                     if let id { document.zoom(toArtboard: id) } else { document.selection = nil }
                 }
             )) {
+                // Always there and always first: everything on the canvas outside the frames.
+                // With nothing loose yet there's no canvas board, so it goes by nil, which
+                // is what the focus is with nothing selected.
+                Label(Artboard.canvasName, image: Self.canvasSymbol)
+                    .tag(document.canvasBoard?.id)
+                Divider()
                 ForEach(document.frames) { artboard in
                     Label(artboard.name, systemImage: Self.frameSymbol)
                         .tag(Optional(artboard.id))
                 }
-                Divider()
-                // With nothing loose yet there's no canvas board, so it goes by nil, which
-                // is what the focus is with nothing selected.
-                Label(document.currentPage.name, image: Self.canvasSymbol)
-                    .tag(document.canvasBoard?.id)
             }
             .pickerStyle(.inline)
             .labelsHidden()

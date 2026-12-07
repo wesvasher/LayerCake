@@ -50,19 +50,29 @@ enum LayerDrawing {
         context.fillPath(using: eoFill ? .evenOdd : .winding)
     }
 
+    /// Fills a shape's outline with its gradient, or else its fill color.
+    nonisolated private static func paint(_ path: Path, of layer: Layer, in box: CGRect, alpha: CGFloat,
+                                          context: CGContext) {
+        if let gradient = layer.activeGradient {
+            gradient.fill(path.cgPath, in: box, alpha: alpha, context: context)
+        } else {
+            fill(path, layer.fill, alpha: alpha, in: context)
+        }
+    }
+
     nonisolated private static func drawContent(of layer: Layer, in box: CGRect, images: [UUID: ImageAsset],
                                                 library: ComponentLibrary, depth: Int, alpha: CGFloat, context: CGContext) {
         switch layer.kind {
         case .instance:
             drawInstance(layer, in: box, images: images, library: library, depth: depth, alpha: alpha, context: context)
         case .rectangle:
-            fill(layer.cornerShape.path(in: box), layer.fill, alpha: alpha, in: context)
+            paint(layer.cornerShape.path(in: box), of: layer, in: box, alpha: alpha, context: context)
         case .line:
-            fill(Path(box), layer.fill, alpha: alpha, in: context)
+            paint(Path(box), of: layer, in: box, alpha: alpha, context: context)
         case .ellipse:
-            fill(Path(ellipseIn: box), layer.fill, alpha: alpha, in: context)
+            paint(Path(ellipseIn: box), of: layer, in: box, alpha: alpha, context: context)
         case .arrow:
-            fill(ArrowShape().path(in: box), layer.fill, alpha: alpha, in: context)
+            paint(ArrowShape().path(in: box), of: layer, in: box, alpha: alpha, context: context)
         case .vector:
             guard let graphic = layer.vector else { return }
             let scale = CGSize(width: graphic.size.width > 0 ? box.width / graphic.size.width : 1,

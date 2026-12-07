@@ -742,12 +742,22 @@ struct NameHeader: View {
 /// Figma's fill row.
 struct ColorBox: View {
     @Binding var color: Color
+    /// What the palette is titled, here and as a floating window.
+    var title = "Color"
     @State private var isPicking = false
+    @Environment(\.paletteOpener) private var paletteOpener
 
     var body: some View {
         HStack(spacing: 8) {
             // A swatch, see-through colors over a checkerboard, that opens the palette.
-            Button { isPicking.toggle() } label: {
+            Button {
+                // Docked under the Design panel, or else a popover.
+                if let paletteOpener {
+                    paletteOpener.open(OpenPalette(title: title) { [$color] in AnyView(ColorPalette(color: $color)) })
+                } else {
+                    isPicking.toggle()
+                }
+            } label: {
                 ZStack {
                     Checkerboard(square: 4)
                     Rectangle().fill(color)
@@ -761,7 +771,7 @@ struct ColorBox: View {
             .help("Pick a color")
             .accessibilityLabel("Color")
             .popover(isPresented: $isPicking, arrowEdge: .leading) {
-                ColorPalette(color: $color)
+                PaletteContainer(title: title) { [$color] in ColorPalette(color: $color) }
             }
             Text(Self.hex(color))
                 .monospacedDigit()

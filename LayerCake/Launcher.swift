@@ -1,29 +1,32 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The launcher, shown when LayerCake opens without a file: the app's icon and name,
-/// buttons to start a new document or open one, and the recently opened documents, each
-/// with a small picture of its current canvas. It closes once a document window opens,
-/// and comes back from Window → Welcome to LayerCake (⇧⌘1) or by clicking the Dock icon
-/// when no window is open.
+/// The launcher, shown when LayerCake opens without a file: the app's icon, name and
+/// version, buttons to start, open or import, and the recently opened documents. Files
+/// dropped on its left side are opened, or imported into a new document. It closes once
+/// a document window opens, and comes back from Window → Welcome to LayerCake (⇧⌘1) or by
+/// clicking the Dock icon when no window is open.
 struct LauncherView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
-    @State private var recents: [RecentDocument] = []
+    @State private var recents: [URL] = []
+    @State private var selectedRecent: URL?
+    @State private var isDropTargeted = false
 
     static let windowID = "launcher"
 
     var body: some View {
+        // Content stays below the hidden title bar; only the right side's background reaches the top.
         HStack(spacing: 0) {
             actions
-                .frame(width: 260)
-                .frame(maxHeight: .infinity)
-                .background(.regularMaterial)
+                .frame(width: 420)
             Divider()
+                .ignoresSafeArea()
             recentList
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: 300)
         }
-        .frame(width: 780, height: 480)
+        .frame(height: 420)
         .onAppear {
             // Documents reopened at launch can show before the launcher does; later, the
             // launcher opens on request, so it stays even with documents open.
@@ -32,78 +35,145 @@ struct LauncherView: View {
                 dismissWindow(id: Self.windowID)
                 return
             }
-            recents = RecentDocument.all()
+            refreshRecents()
             // So the Dock icon can bring the launcher back once every window is closed.
             Launcher.open = { openWindow(id: Self.windowID) }
         }
         // The list changes as documents are opened elsewhere.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            recents = RecentDocument.all()
+            refreshRecents()
         }
+    }
+
+    // MARK: - Left side
+
+    private var actions: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 4)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 104, height: 104)
+                .accessibilityHidden(true)
+            Text("LayerCake")
+                .font(.system(size: 34, weight: .bold))
+                .padding(.top, 6)
+            Text("Version \(Launcher.version)")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 24)
+
+            VStack(spacing: 8) {
+                LauncherButton(title: "New Project", subtitle: "Start with an empty project",
+                               systemImage: "plus.square.on.square") {
+                    NSDocumentController.shared.newDocument(nil)
+                }
+                LauncherButton(title: "Open Project…", subtitle: "Open a saved LayerCake project",
+                               systemImage: "folder") {
+                    NSDocumentController.shared.openDocument(nil)
+                }
+                LauncherButton(title: "Import…", subtitle: "Images, SVGs or Figma files, or drop them here",
+                               systemImage: "square.and.arrow.down") {
+                    if let urls = DocumentWindow.chooseImportFiles() { importIntoNewDocument(urls) }
+                }
+            }
+            .padding(.horizontal, 44)
+            Spacer(minLength: 32)
+        }
+        .frame(maxHeight: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                .foregroundStyle(Color.accentColor)
+                .padding(10)
+                .opacity(isDropTargeted ? 1 : 0)
+        }
+        // LayerCake files open; images, SVGs and Figma files go into a new document.
+        .dropDestination(for: URL.self) { urls, _ in
+            let designs = urls.filter { $0.pathExtension.lowercased() == UTType.layerCakeDesign.preferredFilenameExtension }
+            let imports = urls.filter(DocumentWindow.isImportable)
+            designs.forEach(open)
+            if !imports.isEmpty { importIntoNewDocument(imports) }
+            return !designs.isEmpty || !imports.isEmpty
+        } isTargeted: { isDropTargeted = $0 }
+    }
+
+    // MARK: - Right side
+
+    private var recentList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Recent Projects")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+            if recents.isEmpty {
+                ContentUnavailableView {
+                    Label("No Recent Projects", systemImage: "clock")
+                } description: {
+                    Text("Projects you save or open appear here.")
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                List(recents, id: \.self, selection: $selectedRecent) { url in
+                    RecentProjectRow(url: url)
+                }
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .contextMenu(forSelectionType: URL.self) { urls in
+                    if let url = urls.first {
+                        Button("Open") { open(url) }
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                } primaryAction: { urls in
+                    if let url = urls.first { open(url) }
+                }
+                .onKeyPress(.return) {
+                    guard let selectedRecent else { return .ignored }
+                    open(selectedRecent)
+                    return .handled
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Clear Recents") {
+                        NSDocumentController.shared.clearRecentDocuments(nil)
+                        refreshRecents()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+                .padding(12)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(.background.secondary, ignoresSafeAreaEdges: .all)
     }
 
     // MARK: - Actions
 
-    private var actions: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 40)
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 112, height: 112)
-                .accessibilityHidden(true)
-            Text("LayerCake")
-                .font(.system(size: 26, weight: .bold))
-                .padding(.top, 8)
-            Text("Version \(Launcher.version)")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.top, 2)
-            VStack(spacing: 4) {
-                LauncherAction(title: "New Document", systemImage: "plus.square", shortcut: "⌘N") {
-                    NSDocumentController.shared.newDocument(nil)
-                }
-                LauncherAction(title: "Open…", systemImage: "folder", shortcut: "⌘O") {
-                    NSDocumentController.shared.openDocument(nil)
-                }
-                LauncherAction(title: "LayerCake on GitHub", systemImage: "arrow.up.right.square", shortcut: nil) {
-                    NSWorkspace.shared.open(Launcher.homepage)
-                }
+    /// The recent documents that still exist, most recent first.
+    private func refreshRecents() {
+        let urls = NSDocumentController.shared.recentDocumentURLs.filter {
+            FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
+        }
+        if urls != recents { recents = urls }
+    }
+
+    private func open(_ url: URL) {
+        NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+            if let error {
+                NSApp.presentError(error)
+                refreshRecents()
             }
-            .padding(.top, 28)
-            .padding(.horizontal, 20)
-            Spacer(minLength: 24)
         }
     }
 
-    // MARK: - Recent documents
-
-    @ViewBuilder
-    private var recentList: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Recent")
-                .font(.headline)
-                .padding(.horizontal, 24)
-                .padding(.top, 22)
-                .padding(.bottom, 12)
-            if recents.isEmpty {
-                ContentUnavailableView {
-                    Label("No Recent Documents", systemImage: "doc.on.doc")
-                } description: {
-                    Text("Documents you open appear here.")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: 3), spacing: 18) {
-                        ForEach(recents) { recent in
-                            RecentDocumentCard(recent: recent)
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 24)
-                }
-            }
-        }
+    /// Starts an untitled document that takes these files in once its window shows.
+    private func importIntoNewDocument(_ urls: [URL]) {
+        Launcher.pendingImport = urls
+        NSDocumentController.shared.newDocument(nil)
     }
 }
 
@@ -119,172 +189,85 @@ enum Launcher {
     /// Whether the launcher has appeared since LayerCake started.
     static var hasShown = false
 
-    static let homepage = URL(string: "https://github.com/wesvasher/LayerCake")!
+    /// Files for the next new document window to import, from the launcher.
+    static var pendingImport: [URL]?
 
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     }
 }
 
-/// One of the launcher's buttons: an icon, a title and its shortcut, lit on hover.
-private struct LauncherAction: View {
+/// One of the launcher's large buttons: an icon, a title and a short description.
+private struct LauncherButton: View {
     let title: String
+    let subtitle: String
     let systemImage: String
-    let shortcut: String?
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15))
-                    .frame(width: 22)
+                    .font(.system(size: 22, weight: .regular))
                     .foregroundStyle(Color.accentColor)
-                Text(title)
-                Spacer(minLength: 0)
-                if let shortcut {
-                    Text(shortcut).foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .contentShape(Rectangle())
-            .background(isHovered ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 7))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-    }
-}
-
-/// A recent document in the launcher: its picture, name and when it last changed. Click
-/// to open it.
-private struct RecentDocumentCard: View {
-    let recent: RecentDocument
-    @State private var preview: NSImage?
-    @State private var isHovered = false
-
-    static let previewSize = CGSize(width: 168, height: 112)
-
-    var body: some View {
-        Button {
-            NSDocumentController.shared.openDocument(withContentsOf: recent.url, display: true) { _, _, error in
-                if let error { NSApp.presentError(error) }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05))
-                    if let preview {
-                        Image(nsImage: preview)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Image(systemName: "doc.richtext")
-                            .font(.system(size: 28))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .frame(height: Self.previewSize.height)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(isHovered ? Color.accentColor : Color.primary.opacity(0.12),
-                                      lineWidth: isHovered ? 2 : 1)
-                }
-                Text(recent.name)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let modified = recent.modified {
-                    Text(modified, format: .relative(presentation: .named))
+                    .frame(width: 32)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.headline)
+                    Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Spacer(minLength: 0)
             }
-            .contentShape(Rectangle())
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isHovered ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.quaternary))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help(recent.url.path(percentEncoded: false))
-        .contextMenu {
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([recent.url]) }
-        }
-        .task(id: recent.modified) {
-            preview = await DocumentPreview.image(for: recent.url, modified: recent.modified, size: Self.previewSize)
-        }
     }
 }
 
-/// A file in the system's list of recently opened LayerCake documents.
-struct RecentDocument: Identifiable, Equatable {
+/// A recent document: its icon, its name and the folder it's in.
+private struct RecentProjectRow: View {
     let url: URL
-    let modified: Date?
-
-    var id: URL { url }
-    var name: String { url.deletingPathExtension().lastPathComponent }
-
-    /// The recent documents that still exist, most recent first.
-    static func all() -> [RecentDocument] {
-        NSDocumentController.shared.recentDocumentURLs.compactMap { url in
-            guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return nil }
-            let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            return RecentDocument(url: url, modified: modified)
-        }
-    }
-}
-
-/// Small pictures of saved documents for the launcher: the canvas that was showing when
-/// the file was saved, drawn with the navigator's preview. Kept until the file changes.
-@MainActor
-enum DocumentPreview {
-    private static var cache: [URL: (modified: Date?, image: NSImage)] = [:]
-
-    static func image(for url: URL, modified: Date?, size: CGSize) async -> NSImage? {
-        if let cached = cache[url], cached.modified == modified { return cached.image }
-        // Read and decode away from the main thread; big images make big files.
-        let file = await Task.detached(priority: .utility) { () -> DesignFile? in
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? DesignFile.decoded(from: data)
-        }.value
-        guard let file, let page = file.pages.first(where: { $0.id == file.currentPageID }) ?? file.pages.first else {
-            return nil
-        }
-        let images = Dictionary(uniqueKeysWithValues: (file.images ?? [:]).compactMap { key, asset in
-            UUID(uuidString: key).map { ($0, asset) }
-        })
-        let renderer = ImageRenderer(content: PagePreview(page: page, images: images, size: size)
-            .environment(\.componentLibrary, ComponentLibrary(pages: file.pages)))
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
-        guard let image = renderer.nsImage else { return nil }
-        cache[url] = (modified, image)
-        return image
-    }
-}
-
-/// A page drawn to fit `size`, on its canvas color, with a little room around everything.
-struct PagePreview: View {
-    let page: Page
-    let images: [UUID: ImageAsset]
-    let size: CGSize
 
     var body: some View {
-        let bounds = page.contentBounds ?? CGRect(x: 0, y: 0, width: 100, height: 100)
-        let margin = max(bounds.width, bounds.height) * 0.08
-        let world = bounds.insetBy(dx: -margin, dy: -margin)
-        let scale = min(size.width / world.width, size.height / world.height)
-        ZStack(alignment: .topLeading) {
-            ForEach(page.artboards) { board in
-                ArtboardPreview(artboard: board, images: images, zoom: scale)
-                    .offset(x: board.origin.x - world.minX, y: board.origin.y - world.minY)
+        HStack(spacing: 10) {
+            Image(nsImage: NSWorkspace.shared.icon(for: .layerCakeDesign))
+                .resizable()
+                .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(url.deletingPathExtension().lastPathComponent)
+                    .lineLimit(1)
+                Text(folder)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
             }
         }
-        .frame(width: world.width, height: world.height, alignment: .topLeading)
-        .scaleEffect(scale, anchor: .topLeading)
-        .frame(width: world.width * scale, height: world.height * scale, alignment: .topLeading)
-        .frame(width: size.width, height: size.height)
-        .background(CanvasBackground.color(page.background))
+        .padding(.vertical, 3)
+        .help(url.path(percentEncoded: false))
     }
+
+    /// The folder, with the home folder shown as "~".
+    private var folder: String {
+        let path = url.deletingLastPathComponent().path(percentEncoded: false)
+        let home = Self.realHome
+        if path.hasPrefix(home) { return "~" + path.dropFirst(home.count) }
+        return path
+    }
+
+    /// The user's home folder (not the app's sandbox container).
+    private static let realHome: String = {
+        guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir else { return NSHomeDirectory() }
+        return String(cString: dir)
+    }()
 }

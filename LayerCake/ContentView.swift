@@ -63,6 +63,8 @@ struct DocumentWindow: View {
     /// The middles of the window and the canvas, to centre the tool picker on the window.
     @State private var windowMidX: CGFloat = 0
     @State private var canvasMidX: CGFloat = 0
+    /// The color or fill palette docked under the Design panel, if any.
+    @State private var palette: OpenPalette?
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
@@ -79,7 +81,7 @@ struct DocumentWindow: View {
                 }
         } detail: {
             CanvasView(document: document, tool: $tool, penDraft: $penDraft, camera: camera,
-                       layersCollapsed: $layersCollapsed, designCollapsed: $designCollapsed)
+                       layersCollapsed: $layersCollapsed, designCollapsed: $designCollapsed, palette: $palette)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { canvasMidX = $0 }
                 .toolbar {
                     // In the middle of the window's top bar. The toolbar centres it over the
@@ -109,9 +111,13 @@ struct DocumentWindow: View {
                         AddMenu(document: document, camera: camera) { tool = .frame }
                     }
                 }
+                // Color and fill boxes open their palette under the Design panel.
+                .environment(\.paletteOpener, PaletteOpener { new in
+                    withAnimation(FloatingPanel.animation) { palette = new }
+                })
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { windowMidX = $0 }
-        // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
+        // Edit → Duplicate (⌘D), Group (⌘G), Ungroup (⇧⌘G) and Frame Selection (⌘F) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
         // Edit → Cut, Copy, Paste, Delete and Select All, for frames and shapes alike.
@@ -124,6 +130,13 @@ struct DocumentWindow: View {
         })
         // File → Import… (⇧⌘I): images and SVGs, placed in the middle of the canvas.
         .focusedSceneValue(\.importFiles, ImportAction(perform: importFiles))
+        // A new document started from the launcher's Import button, or from files dropped
+        // on the launcher, takes those files in.
+        .task {
+            guard let urls = Launcher.pendingImport else { return }
+            Launcher.pendingImport = nil
+            importFiles(urls)
+        }
         // Insert Component…, from the canvas's or an artboard's right-click menu.
         .sheet(item: Binding(get: { document.componentInsertSpot }, set: { document.componentInsertSpot = $0 })) { spot in
             ComponentBrowser(document: document, spot: spot)
@@ -143,6 +156,10 @@ struct DocumentWindow: View {
         }
         // Saves the file a second after each change.
         .background { AutosaveReader(status: $saveStatus) }
+        // Selecting something else closes the palette, which was editing what was selected.
+        .onChange(of: document.selection) {
+            withAnimation(FloatingPanel.animation) { palette = nil }
+        }
         .onChange(of: sidebarVisibility) { _, visibility in
             document.updateViewState(makeDefault: true) { $0.showSidebar = visibility != .detailOnly }
         }
@@ -161,6 +178,8 @@ struct DocumentWindow: View {
         }
         .onChange(of: designCollapsed) { _, collapsed in
             document.updateViewState(makeDefault: true) { $0.designPanelCollapsed = collapsed }
+            // The palette goes away with the Design panel it was opened from.
+            if collapsed { palette = nil }
         }
     }
 
@@ -205,7 +224,8 @@ struct DocumentWindow: View {
             canUngroup: items.contains { document.group(withID: $0) != nil },
             duplicate: { document.duplicate(items, undoManager: undoManager) },
             group: { document.group(items, undoManager: undoManager) },
-            ungroup: { document.ungroup(items, undoManager: undoManager) }
+            ungroup: { document.ungroup(items, undoManager: undoManager) },
+            frame: { if document.frameSelection(items, undoManager: undoManager) == nil { NSSound.beep() } }
         )
     }
 
@@ -249,7 +269,10 @@ struct DocumentWindow: View {
             return true
         }
         if event.keyCode == NSEvent.escapeKeyCode {
-            if tool != .move {
+            if document.editingGradientID != nil {
+                // Puts the gradient's handles away; the shape stays selected.
+                document.editingGradientID = nil
+            } else if tool != .move {
                 tool = .move
             } else {
                 document.selectParent()
@@ -273,17 +296,33 @@ struct DocumentWindow: View {
     /// Asks for image, SVG or Figma files. Images and SVGs go in the middle of the canvas;
     /// a Figma file's pages become new canvases.
     private func importFiles() {
+        guard let urls = Self.chooseImportFiles() else { return }
+        importFiles(urls)
+    }
+
+    /// The open panel for File → Import… and the launcher's Import button; nil if cancelled.
+    static func chooseImportFiles() -> [URL]? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image, .svg, .figmaDocument]
         panel.allowsMultipleSelection = true
         panel.message = "Choose images, SVG files or a Figma file"
         panel.prompt = "Import"
-        guard panel.runModal() == .OK else { return }
-        if let figma = panel.urls.first(where: { $0.pathExtension.lowercased() == "fig" }) {
+        guard panel.runModal() == .OK else { return nil }
+        return panel.urls
+    }
+
+    /// Whether `url` is a file File → Import… takes.
+    static func isImportable(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "fig" || SVGImport.isSVGFile(url) || ImageImport.isImageFile(url)
+    }
+
+    /// Places images and SVGs in the middle of the canvas, or adds a Figma file's pages.
+    private func importFiles(_ urls: [URL]) {
+        if let figma = urls.first(where: { $0.pathExtension.lowercased() == "fig" }) {
             importFigma(figma)
             return
         }
-        let items = ImportedItem.read(panel.urls)
+        let items = ImportedItem.read(urls)
         if items.isEmpty {
             NSSound.beep()
             return
@@ -382,11 +421,17 @@ struct CanvasView: View {
     /// The floating panels, each open or collapsed to its title bar.
     @Binding var layersCollapsed: Bool
     @Binding var designCollapsed: Bool
+    /// The color or fill palette docked under the Design panel, if any.
+    @Binding var palette: OpenPalette?
+    /// The height of the Design panel's column, which the docked palette shares.
+    @State private var designColumnHeight: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     /// Where the floating panels sit, so canvas scrolling leaves them alone.
     @State private var layersPanelFrame = CGRect.null
     @State private var designPanelFrame = CGRect.null
+    /// The Layers panel's width while its edge is being dragged, and where the drag began.
+    @State private var layersWidthDrag: (width: CGFloat, start: CGFloat)?
     /// A file with no saved view, such as a new one, opens with its artboards centred
     /// between the panels.
     @State private var needsOpeningView: Bool
@@ -394,6 +439,37 @@ struct CanvasView: View {
 
     private static let space = "canvas"
 
+
+    /// The Layers panel's width, shared by the navigator under it: the file's, or the one
+    /// being dragged to.
+    private var layersWidth: CGFloat {
+        layersWidthDrag?.width ?? document.viewState.layersPanelWidth
+    }
+
+    /// A strip along the Layers panel's right edge that drags it wider or narrower. The new
+    /// width is saved with the file, and for new files, when let go.
+    private var layersWidthHandle: some View {
+        Color.clear
+            .frame(width: 8)
+            .contentShape(Rectangle())
+            .offset(x: 4)
+            .pointerStyle(.columnResize)
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let start = layersWidthDrag?.start ?? layersWidth
+                        let range = ViewState.layersPanelWidthRange
+                        let width = min(max((start + drag.translation.width).rounded(), range.lowerBound), range.upperBound)
+                        layersWidthDrag = (width, start)
+                    }
+                    .onEnded { _ in
+                        guard let width = layersWidthDrag?.width else { return }
+                        document.updateViewState(makeDefault: true) { $0.layersPanelWidth = width }
+                        layersWidthDrag = nil
+                    }
+            )
+            .help("Drag to resize the Layers panel")
+    }
 
     /// Turns the pen's path into a vector layer, then goes back to the move tool with it selected.
     private func finishPen(_ path: VectorSubpath) {
@@ -423,13 +499,14 @@ struct CanvasView: View {
     }
 
     init(document: DesignDocument, tool: Binding<CanvasTool>, penDraft: Binding<PenDraft>, camera: CanvasCamera,
-         layersCollapsed: Binding<Bool>, designCollapsed: Binding<Bool>) {
+         layersCollapsed: Binding<Bool>, designCollapsed: Binding<Bool>, palette: Binding<OpenPalette?>) {
         _document = Bindable(document)
         _tool = tool
         _penDraft = penDraft
         self.camera = camera
         _layersCollapsed = layersCollapsed
         _designCollapsed = designCollapsed
+        _palette = palette
         _needsOpeningView = State(initialValue: document.viewState.viewport == nil)
     }
 
@@ -552,13 +629,17 @@ struct CanvasView: View {
             // The navigator is fixed under Layers and goes away with it.
             .overlay(alignment: .topLeading) {
                 VStack(spacing: FloatingPanel.inset) {
-                    LayersPanel(document: document, isCollapsed: $layersCollapsed)
+                    LayersPanel(document: document, isCollapsed: $layersCollapsed, width: layersWidth)
                     if !layersCollapsed {
-                        CanvasNavigator(page: document.currentPage, images: document.images,
-                                        camera: camera, zoomToFit: document.zoomToFitPage, canvasSize: canvasSize)
+                        CanvasNavigator(page: document.currentPage, images: document.images, camera: camera,
+                                        zoomToFit: document.zoomToFitPage, canvasSize: canvasSize, width: layersWidth)
                             .environment(\.componentLibrary, document.componentLibrary)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
+                }
+                // Drag the right edge, beside Layers and the navigator, to make both wider or narrower.
+                .overlay(alignment: .trailing) {
+                    if !layersCollapsed { layersWidthHandle }
                 }
                 // Measured before it's stretched below, so a collapsed panel is just its title bar.
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
@@ -569,12 +650,24 @@ struct CanvasView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(FloatingPanel.inset)
             }
+            // A color or fill palette docks under Design, which gives it the room.
             .overlay(alignment: .topTrailing) {
-                DesignPanel(document: document, isCollapsed: $designCollapsed)
-                    .padding(FloatingPanel.inset)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
-                        designPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
+                VStack(spacing: FloatingPanel.inset) {
+                    DesignPanel(document: document, isCollapsed: $designCollapsed)
+                    if let palette, !designCollapsed {
+                        PaletteDock(palette: palette, columnHeight: designColumnHeight) {
+                            withAnimation(FloatingPanel.animation) { self.palette = nil }
+                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
+                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+                    designPanelFrame = $0
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { designColumnHeight = $0 }
+                .padding(FloatingPanel.inset)
+                .clipped()
             }
             .coordinateSpace(.named(Self.space))
             // View → Zoom In (⌘+) and Zoom Out (⌘−), and the same keys pressed directly,
@@ -1156,6 +1249,11 @@ struct ArtboardView: View {
             if let editing = artboard.layers.first(where: { $0.id == document.editingVectorID }) {
                 VectorEditOverlay(layer: editing, document: document, zoom: zoom)
             } else if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
+                      selected.id == document.editingGradientID, let gradient = selected.activeGradient,
+                      !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
+                // In place of its resize handles while the fill palette is on Gradient.
+                GradientEditOverlay(layer: selected, gradient: gradient, document: document, zoom: zoom)
+            } else if let selected = artboard.layers.first(where: { $0.id == document.selectedLayerID }),
                !artboard.isHidden(selected.id), !artboard.isLocked(selected.id) {
                 Group {
                     rotateHandles(for: selected)
@@ -1694,10 +1792,10 @@ struct LayerArtwork: View {
     var body: some View {
         Group {
             switch layer.kind {
-            case .rectangle: layer.cornerShape.fill(layer.fill)
-            case .line: Rectangle().fill(layer.fill)
-            case .ellipse: Ellipse().fill(layer.fill)
-            case .arrow: ArrowShape().fill(layer.fill)
+            case .rectangle: layer.cornerShape.fill(layer.fillStyle)
+            case .line: Rectangle().fill(layer.fillStyle)
+            case .ellipse: Ellipse().fill(layer.fillStyle)
+            case .arrow: ArrowShape().fill(layer.fillStyle)
             case .vector:
                 if let graphic = layer.vector { VectorLayerView(graphic: graphic, size: layer.frame.size) }
             case .image:
@@ -1846,7 +1944,16 @@ struct InspectorView: View {
                     } else {
                         InspectorSection("Fill") {
                             InspectorRow {
-                                ColorBox(color: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+                                if layer.canHaveGradient {
+                                    FillBox(fill: binding(layer, \.fill, action: "Change Fill", coalesce: true),
+                                            gradient: binding(layer, \.activeGradient, action: "Change Fill", coalesce: true),
+                                            savedGradient: { document.layer(withID: layer.id)?.gradient },
+                                            library: GradientLibrary(document: document, undoManager: undoManager)) { show in
+                                        document.editingGradientID = show ? layer.id : nil
+                                    }
+                                } else {
+                                    ColorBox(color: binding(layer, \.fill, action: "Change Fill", coalesce: true))
+                                }
                             }
                         }
                     }

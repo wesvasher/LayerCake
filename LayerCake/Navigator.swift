@@ -85,6 +85,8 @@ struct CanvasNavigator: View {
     let zoomToFit: () -> Void
     /// The canvas view's size, for the part of the canvas it shows.
     let canvasSize: CGSize
+    /// The Layers panel's width, which it matches.
+    var width: CGFloat = FloatingPanel.width
 
     /// The mapping as the current drag began, held still so the box doesn't rescale under
     /// the pointer as the view moves.
@@ -130,7 +132,7 @@ struct CanvasNavigator: View {
                 .padding(.horizontal, InspectorMetrics.trailingMargin)
                 .padding(.vertical, 6)
         }
-        .floatingPanel(width: FloatingPanel.width, isCollapsed: true)
+        .floatingPanel(width: width, isCollapsed: true)
     }
 
     private var map: some View {

@@ -1,30 +1,61 @@
 import SwiftUI
 
-/// The left sidebar: Pages on top and the current page's Frames below.
-/// Drag the divider between the two sections to share the height differently.
+/// The left sidebar: Canvases on top and the current canvas's Artboards below. Canvases
+/// keeps its height as the window is resized, and Artboards takes the rest; drag the
+/// line between them to share the height differently.
 /// Layers live in the floating `LayersPanel` over the canvas instead.
 struct DocumentSidebar: View {
     let document: DesignDocument
-    /// The Pages height the window opened with, from the file's layout.
-    @State private var initialPagesHeight: CGFloat
+    /// The Canvases height while the line under it is being dragged, and where the drag began.
+    @State private var drag: (height: CGFloat, start: CGFloat)?
 
-    init(document: DesignDocument) {
-        self.document = document
-        _initialPagesHeight = State(initialValue: document.viewState.pagesHeight)
-    }
+    /// The least either section can be given.
+    static let minCanvasesHeight: CGFloat = 100
+    static let minArtboardsHeight: CGFloat = 150
 
     var body: some View {
-        VSplitView {
-            PagesSection(document: document)
-                .frame(minHeight: 100, idealHeight: initialPagesHeight)
-                // Dragging the divider sets this file's Pages height and new files'.
-                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
-                    guard height > 0 else { return }
-                    document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.pagesHeight = height }
-                }
-            FramesSection(document: document)
-                .frame(minHeight: 150)
+        GeometryReader { geometry in
+            let height = Self.canvasesHeight(drag?.height ?? document.viewState.pagesHeight, in: geometry.size.height)
+            VStack(spacing: 0) {
+                PagesSection(document: document)
+                    .frame(height: height)
+                SidebarSplitHandle()
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = drag?.start ?? height
+                                drag = (Self.canvasesHeight((start + value.translation.height).rounded(), in: geometry.size.height), start)
+                            }
+                            .onEnded { _ in
+                                // Saved with the file, and for new files.
+                                if let height = drag?.height {
+                                    document.updateViewState(makeDefault: true) { $0.pagesHeight = height }
+                                }
+                                drag = nil
+                            }
+                    )
+                FramesSection(document: document)
+                    .frame(maxHeight: .infinity)
+            }
         }
+    }
+
+    /// `height` for Canvases, kept to what leaves Artboards its least in a sidebar `total` high.
+    static func canvasesHeight(_ height: CGFloat, in total: CGFloat) -> CGFloat {
+        max(min(height, total - minArtboardsHeight - SidebarSplitHandle.thickness), minCanvasesHeight)
+    }
+}
+
+/// The line between the sidebar's sections, with a little room around it to grab.
+struct SidebarSplitHandle: View {
+    static let thickness: CGFloat = 7
+
+    var body: some View {
+        Divider()
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.thickness)
+            .contentShape(Rectangle())
+            .pointerStyle(.rowResize)
     }
 }
 
@@ -127,6 +158,9 @@ private struct FramesSection: View {
             SidebarHeader(title: "Artboards", addHelp: "New Artboard") {
                 document.renamingID = document.addArtboard(undoManager: undoManager)
             }
+            canvasRow
+            Divider()
+                .padding(.horizontal, 12)
             List(selection: frameSelection) {
                 ForEach(document.frames) { artboard in
                     Label {
@@ -142,6 +176,8 @@ private struct FramesSection: View {
                     .tag(artboard.id)
                     .contextMenu {
                         Button("Rename") { document.renamingID = artboard.id }
+                        // Selects it too, as picking it from the Layers panel's menu does.
+                        Button("Zoom to Artboard") { document.zoom(toArtboard: artboard.id) }
                         Button("Insert Component…") {
                             let frame = artboard.canvasFrame
                             document.componentInsertSpot = ComponentInsertSpot(point: CGPoint(x: frame.midX, y: frame.midY))
@@ -162,6 +198,32 @@ private struct FramesSection: View {
             }
         }
     }
+
+    /// The canvas itself, pinned above the frames, which scroll under it. It stands for
+    /// everything on the canvas that isn't in a frame: it's highlighted with nothing
+    /// selected (as after clicking empty canvas) or with loose shapes selected, and
+    /// clicking it does what clicking empty canvas does. It can't be renamed or deleted.
+    /// A one-row list of its own, so it highlights just like the frames below.
+    private var canvasRow: some View {
+        List(selection: Binding<Bool?>(
+            get: { document.isCanvasFocused ? true : nil },
+            set: { if $0 != nil { document.selection = nil } }
+        )) {
+            Label {
+                Text(Artboard.canvasName)
+            } icon: {
+                LayersPanel.canvasIcon
+            }
+            .tag(true)
+            .help("Everything on this canvas that isn't in an artboard")
+        }
+        .listStyle(.sidebar)
+        .scrollDisabled(true)
+        .frame(height: Self.canvasRowHeight)
+    }
+
+    /// Room for the canvas row and the list's own margins around it.
+    private static let canvasRowHeight: CGFloat = 44
 
     /// The frame to highlight: the selected one, or the one holding the selected layer.
     /// Clicking a frame selects it.

@@ -101,6 +101,12 @@ struct Layer: Identifiable, Hashable {
     /// For an instance, what it changes in its component's layers, by the path of layer
     /// IDs that leads to each (see `ComponentLibrary`).
     var overrides: [String: LayerOverride] = [:]
+    /// A gradient painted in place of `fill`, for the shapes that can have one (see
+    /// `canHaveGradient`). `fill` is kept, so going back to a solid fill brings it back.
+    var gradient: LayerGradient? = nil
+    /// Set when the fill was switched back to Solid: `gradient` is kept, unused, so
+    /// switching to Gradient again brings it back as it was.
+    var solidFill = false
 
     /// The smoothing that looks like iOS app icons.
     static let iOSCornerSmoothing: CGFloat = 0.6
@@ -330,6 +336,8 @@ final class DesignDocument {
     /// Every image's bytes, by ID. Image layers point here. Images are only ever added,
     /// so undoing and redoing never lose one; unused ones are left out when saving.
     var images: [UUID: ImageAsset] = [:]
+    /// Gradients saved in the file to use again, in the order they were saved.
+    var savedGradients: [SavedGradient] = []
     /// The page shown on the canvas. Change it with `showPage(_:)`, which also clears the selection.
     private(set) var currentPageID: Page.ID
     var selection: Selection? {
@@ -338,6 +346,8 @@ final class DesignDocument {
             if let editing = editingVectorID, selection != .items([editing]) { endEditingVector() }
             // And typing into a text layer.
             if let editing = editingTextID, selection != .items([editing]) { endEditingText() }
+            // And moving a gradient's handles.
+            if let editing = editingGradientID, selection != .items([editing]) { editingGradientID = nil }
         }
     }
 
@@ -363,6 +373,11 @@ final class DesignDocument {
             renameGroup(id, to: name, undoManager: undoManager)
         }
     }
+
+    /// The shape whose gradient handles show on the canvas, in place of its resize handles,
+    /// while its fill is set to a gradient in the fill palette. Escape or selecting
+    /// anything else puts them away.
+    var editingGradientID: Layer.ID?
 
     /// The vector layer whose points are being edited on the canvas, if any.
     private(set) var editingVectorID: Layer.ID?
@@ -753,6 +768,7 @@ final class DesignDocument {
             UUID(uuidString: key).map { ($0, asset) }
         })
         currentPageID = file.pages.contains { $0.id == file.currentPageID } ? file.currentPageID : file.pages[0].id
+        savedGradients = file.gradients ?? []
         // The layout last used on this Mac, else the one saved in the file, else the default.
         // Files from before layouts were saved get an ID when they're next saved.
         documentID = file.documentID ?? UUID()
@@ -1227,6 +1243,41 @@ final class DesignDocument {
             selectedItemIDs = [id]
         }
         return id
+    }
+
+    /// Moves shapes and groups on one artboard into a new frame just big enough to hold
+    /// them, where they already are on the canvas, and selects the frame. Groups come
+    /// along whole and keep their drawing order; groups the items were in stay behind.
+    /// The frame goes on top of the page's other frames. Returns its ID, or nil when the
+    /// items aren't all on one artboard of the current page.
+    @discardableResult
+    func frameSelection(_ items: Set<UUID>, undoManager: UndoManager?) -> Artboard.ID? {
+        guard let (p, a) = locate(items: items), p == currentPageIndex else { return nil }
+        var source = pages[p].artboards[a]
+        let items = source.normalized(items)
+        let boxes = items.compactMap(source.bounds(of:))
+        guard let first = boxes.first else { return nil }
+        let box = boxes.dropFirst().reduce(first) { $0.union($1) }
+            .offsetBy(dx: source.origin.x, dy: source.origin.y)
+        // Whole points, out to cover every edge.
+        let minX = box.minX.rounded(.down), minY = box.minY.rounded(.down)
+        let size = CGSize(width: max(box.maxX.rounded(.up) - minX, 1), height: max(box.maxY.rounded(.up) - minY, 1))
+
+        let (remaining, removed) = source.tree.removing(items)
+        source.setTree(remaining)
+        var frame = Artboard(name: Self.nextName("Artboard", existing: pages[p].artboards.map(\.name)),
+                             origin: CGPoint(x: minX, y: minY), size: size, layers: [])
+        // Layer positions are relative to their artboard's corner.
+        let offset = CGSize(width: source.origin.x - minX, height: source.origin.y - minY)
+        frame.setTree(removed.map { $0.moved(by: offset) })
+
+        changeStructure(actionName: "Frame Selection", undoManager: undoManager) {
+            artboards[a] = source
+            // Below the canvas board, so loose shapes stay on top.
+            artboards.insert(frame, at: artboards.firstIndex(where: \.isCanvas) ?? artboards.endIndex)
+            selectedArtboardID = frame.id
+        }
+        return frame.id
     }
 
     /// Breaks up every group among the items, selecting what was in them

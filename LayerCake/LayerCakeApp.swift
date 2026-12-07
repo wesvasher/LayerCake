@@ -118,13 +118,14 @@ struct SelectionActions: Equatable {
     let duplicate: () -> Void
     let group: () -> Void
     let ungroup: () -> Void
+    let frame: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.items == rhs.items && lhs.canUngroup == rhs.canUngroup
     }
 }
 
-/// Edit → Duplicate (⌘D), Group Selection (⌘G) and Ungroup (⇧⌘G).
+/// Edit → Duplicate (⌘D), Group Selection (⌘G), Ungroup (⇧⌘G) and Frame Selection (⌘F).
 struct SelectionCommands: View {
     @FocusedValue(\.selectionActions) private var actions
 
@@ -139,6 +140,9 @@ struct SelectionCommands: View {
         Button("Ungroup") { actions?.ungroup() }
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(actions?.canUngroup != true)
+        Button("Frame Selection") { actions?.frame() }
+            .keyboardShortcut("f")
+            .disabled(actions == nil)
     }
 }
 

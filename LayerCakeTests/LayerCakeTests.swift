@@ -806,6 +806,55 @@ struct GroupTests {
         #expect(document.artboards[0] == grouped)
     }
 
+    @Test func framingTheSelectionMovesItIntoANewFrameWhereItWas() throws {
+        let (document, ids) = makeDocument()
+        let undo = UndoManager()
+        let source = document.artboards[0]
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+        let grouped = document.artboards
+
+        let id = try #require(document.frameSelection([group, ids[2]], undoManager: undo))
+        let frame = try #require(document.artboard(withID: id))
+        #expect(document.selectedArtboardID == id)
+        #expect(undo.undoActionName == "Frame Selection")
+        // Card, Circle and Star span 80,40 to 650,460 in a frame at 60,80.
+        #expect(frame.canvasFrame == CGRect(x: 140, y: 120, width: 570, height: 420))
+        #expect(frame.tree.map(\.id) == [group, ids[2]])
+        #expect(frame.layers.map(\.id) == ids)
+        // Same place on the canvas.
+        for layer in frame.layers {
+            let original = try #require(source.layers.first { $0.id == layer.id })
+            #expect(layer.frame.offsetBy(dx: frame.origin.x, dy: frame.origin.y)
+                == original.frame.offsetBy(dx: source.origin.x, dy: source.origin.y))
+        }
+        #expect(document.artboard(withID: source.id)?.layers.isEmpty == true)
+        #expect(document.artboard(withID: source.id)?.groups.isEmpty == true)
+
+        undo.undo()
+        #expect(document.artboards == grouped)
+    }
+
+    @Test func framingPartOfAGroupLeavesTheRestInIt() throws {
+        let (document, ids) = makeDocument()
+        let group = try #require(document.group([ids[0], ids[1]], undoManager: nil))
+        let id = try #require(document.frameSelection([ids[1]], undoManager: nil))
+        #expect(document.artboard(withID: id)?.layers.map(\.id) == [ids[1]])
+        #expect(document.artboard(withID: id)?.groups.isEmpty == true)
+        #expect(document.artboards[0].tree.map(\.id) == [group, ids[2]])
+        #expect(document.artboards[0].layers.map(\.id) == [ids[0], ids[2]])
+    }
+
+    @Test func framingLooseShapesTakesThemOffTheCanvas() throws {
+        let document = DesignDocument(artboards: [])
+        let shape = try #require(document.addShape(.rectangle, canvasMiddle: CGPoint(x: 500, y: 500), undoManager: nil))
+        let box = try #require(document.layer(withID: shape)).frame
+
+        let id = try #require(document.frameSelection([shape], undoManager: nil))
+        #expect(document.artboard(withID: id)?.canvasFrame == box)
+        #expect(document.artboard(withID: id)?.layers.first?.frame.origin == .zero)
+        #expect(document.canvasBoard?.layers.isEmpty == true)
+    }
+
     @Test func duplicatingAGroupCopiesItsMembersAboveIt() throws {
         let (document, ids) = makeDocument()
         let group = try #require(document.group([ids[0], ids[1]], undoManager: nil))
@@ -1631,6 +1680,34 @@ struct ViewStateTests {
         let new = DesignDocument.untitled(settings: settings)
         #expect(new.viewState.sidebarWidth == 222)
         #expect(new.viewState.designPanelCollapsed)
+    }
+
+    @Test func canvasesStartAt360AndOldSplitHeightsAreDropped() throws {
+        #expect(ViewState().pagesHeight == 360)
+        let old = try JSONDecoder().decode(ViewState.self, from: Data(#"{"pagesHeight": 200, "sidebarWidth": 300}"#.utf8))
+        #expect(old.pagesHeight == 360)
+        #expect(old.sidebarWidth == 300)
+        #expect(old.layersPanelWidth == FloatingPanel.width)
+    }
+
+    @Test func layersWidthAndCanvasesHeightRoundTripAndCarryToNewFiles() throws {
+        var state = ViewState()
+        state.pagesHeight = 420
+        state.layersPanelWidth = 310
+        let decoded = try JSONDecoder().decode(ViewState.self, from: JSONEncoder().encode(state))
+        #expect(decoded == state)
+
+        let settings = scratchSettings()
+        DesignDocument.untitled(settings: settings).updateViewState(makeDefault: true) { $0.layersPanelWidth = 310 }
+        #expect(DesignDocument.untitled(settings: settings).viewState.layersPanelWidth == 310)
+    }
+
+    @Test func canvasesHeightLeavesArtboardsRoom() {
+        #expect(DocumentSidebar.canvasesHeight(360, in: 900) == 360)
+        // A short window takes the room from Canvases, down to its least.
+        #expect(DocumentSidebar.canvasesHeight(360, in: 400) == 400 - 150 - SidebarSplitHandle.thickness)
+        #expect(DocumentSidebar.canvasesHeight(360, in: 200) == 100)
+        #expect(DocumentSidebar.canvasesHeight(20, in: 900) == 100)
     }
 
     @Test func measuredSizesAndZoomDontBecomeDefaults() {
@@ -3133,5 +3210,198 @@ struct InsertComponentTests {
         #expect(sections.map(\.title) == ["", "Buttons", "Cards"])
         #expect(sections[1].components.compactMap { sections[1].names[$0.id] } == ["Primary", "Secondary"])
         #expect(ComponentBrowser.sections(boards, matching: "prim").map(\.title) == ["Buttons"])
+    }
+}
+
+@MainActor
+struct GradientTests {
+    private let black = VectorColor(red: 0, green: 0, blue: 0)
+    private let white = VectorColor(red: 1, green: 1, blue: 1)
+
+    private func blackToWhite() -> LayerGradient {
+        LayerGradient(stops: [.init(location: 0, color: black), .init(location: 1, color: white)])
+    }
+
+    @Test func aSolidColorFadesAwayLeftToRight() {
+        let gradient = LayerGradient.fading(Color(.sRGB, red: 1, green: 0, blue: 0))
+        #expect(gradient.kind == .linear)
+        #expect(gradient.start == CGPoint(x: 0, y: 0.5) && gradient.end == CGPoint(x: 1, y: 0.5))
+        #expect(gradient.sortedStops.map(\.color.alpha) == [1, 0])
+        #expect(gradient.sortedStops.map(\.color.red) == [1, 1])
+    }
+
+    @Test func colorsBlendBetweenStops() {
+        let gradient = blackToWhite()
+        #expect(gradient.color(at: 0.25).red == 0.25)
+        #expect(gradient.color(at: -1) == black)
+        #expect(gradient.color(at: 2) == white)
+    }
+
+    @Test func addingAStopGoesHalfwayToTheNextInTheColorThere() {
+        var gradient = blackToWhite()
+        let added = gradient.addStop(after: 0)
+        #expect(gradient.stops[added].location == 0.5)
+        #expect(gradient.stops[added].color.red == 0.5)
+        #expect(gradient.stopOrder == [0, added, 1])
+        // After the last stop, it goes halfway back to the one before.
+        let back = gradient.addStop(after: 1)
+        #expect(gradient.stops[back].location == 0.75)
+    }
+
+    @Test func flippingAndTurning() {
+        let gradient = blackToWhite()
+        #expect(gradient.reversed().sortedStops.map(\.color) == [white, black])
+        let turned = gradient.turnedClockwise()
+        // Left to right becomes top to bottom.
+        #expect(turned.start == CGPoint(x: 0.5, y: 0) && turned.end == CGPoint(x: 0.5, y: 1))
+        #expect(turned.turnedClockwise().turnedClockwise().turnedClockwise() == gradient)
+    }
+
+    @Test func gradientsSaveAndOpenWithTheLayer() throws {
+        var layer = Layer(name: "Box", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 50), fill: .red)
+        var gradient = blackToWhite()
+        gradient.kind = .radial
+        gradient.start = CGPoint(x: 0.25, y: 0.4)
+        gradient.end = CGPoint(x: 1.2, y: -0.1)
+        layer.gradient = gradient
+        let decoded = try JSONDecoder().decode(Layer.self, from: JSONEncoder().encode(layer))
+        #expect(decoded.gradient == gradient)
+
+        // Solid shapes save as before, without one.
+        layer.gradient = nil
+        let solid = try JSONEncoder().encode(layer)
+        #expect(!String(decoding: solid, as: UTF8.self).contains("gradient"))
+    }
+
+    @Test func flatDrawingPaintsTheGradientWhereItRuns() throws {
+        var layer = Layer(name: "Box", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 10), fill: .red)
+        layer.gradient = blackToWhite()
+        let context = try #require(CGContext(
+            data: nil, width: 100, height: 10, bitsPerComponent: 8, bytesPerRow: 400,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // y down, as the canvas draws.
+        context.translateBy(x: 0, y: 10)
+        context.scaleBy(x: 1, y: -1)
+        LayerDrawing.draw(layer, images: [:], in: context)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        func red(x: Int) -> UInt8 { pixels[5 * 400 + x * 4] }
+        #expect(red(x: 2) < 20)
+        #expect(red(x: 97) > 235)
+        #expect(red(x: 50) > 100 && red(x: 50) < 155)
+    }
+
+    @Test func switchingToSolidKeepsTheGradientForLater() throws {
+        var layer = Layer(name: "Box", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 50), fill: .red)
+        var gradient = blackToWhite()
+        gradient.end = CGPoint(x: 0.3, y: 0.9)
+        layer.activeGradient = gradient
+        layer.activeGradient = nil
+        #expect(layer.activeGradient == nil)
+        #expect(layer.gradient == gradient)
+
+        // Kept through saving, too.
+        let reopened = try JSONDecoder().decode(Layer.self, from: JSONEncoder().encode(layer))
+        #expect(reopened.activeGradient == nil)
+        #expect(reopened.gradient == gradient)
+
+        layer.activeGradient = layer.gradient
+        #expect(layer.activeGradient == gradient)
+        #expect(!layer.solidFill)
+    }
+
+    @Test func handlesGoAwayWhenSomethingElseIsSelected() throws {
+        let document = DesignDocument()
+        let ids = document.artboards[0].layers.map(\.id)
+        document.selectedLayerID = ids[0]
+        document.editingGradientID = ids[0]
+        document.selectedLayerID = ids[0]
+        #expect(document.editingGradientID == ids[0])
+        document.selectedLayerID = ids[1]
+        #expect(document.editingGradientID == nil)
+    }
+}
+
+@MainActor
+struct SavedGradientTests {
+    private let gradient = LayerGradient(
+        kind: .radial,
+        stops: [.init(location: 0, color: VectorColor(red: 1, green: 0.5, blue: 0, alpha: 1)),
+                .init(location: 1, color: VectorColor(red: 0, green: 0, blue: 1, alpha: 0.2))],
+        start: CGPoint(x: 0.25, y: 0.75), end: CGPoint(x: 1, y: 0))
+
+    /// Colors come back from hex to the nearest 1/255.
+    private func close(_ a: LayerGradient, _ b: LayerGradient) -> Bool {
+        a.kind == b.kind && a.start == b.start && a.end == b.end && a.stops.count == b.stops.count
+            && zip(a.sortedStops, b.sortedStops).allSatisfy { x, y in
+                x.location == y.location
+                    && [x.color.red - y.color.red, x.color.green - y.color.green, x.color.blue - y.color.blue,
+                        x.color.alpha - y.color.alpha].allSatisfy { abs($0) <= 0.5 / 255 }
+            }
+    }
+
+    @Test func gradientFilesRoundTrip() throws {
+        let data = try GradientFile(name: "Sunset", gradient: gradient).encoded()
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(text.contains("\"color\" : \"#FF8000FF\""))
+        #expect(text.contains("\"type\" : \"radial\""))
+        let read = try GradientFile.read(data)
+        #expect(read.name == "Sunset")
+        #expect(close(read.gradient, gradient))
+    }
+
+    @Test func handWrittenFilesWithShortColorsRead() throws {
+        let text = """
+        { "format": "LayerCake Gradient", "version": 1, "name": "Two", "type": "linear",
+          "start": [0, 0], "end": [0, 1],
+          "stops": [ { "position": 0, "color": "ff0000" }, { "position": 1, "color": "#0000FF80" } ] }
+        """
+        let read = try GradientFile.read(Data(text.utf8))
+        #expect(read.gradient.sortedStops.map(\.color.red) == [1, 0])
+        #expect(abs(read.gradient.sortedStops[1].color.alpha - 128.0 / 255) < 0.001)
+    }
+
+    @Test func badFilesSayWhy() {
+        #expect(throws: GradientFileError.self) { try GradientFile.read(Data("hello".utf8)) }
+        let oneStop = """
+        { "format": "LayerCake Gradient", "version": 1, "name": "x", "type": "linear", "start": [0,0], "end": [1,0],
+          "stops": [ { "position": 0, "color": "#000000" } ] }
+        """
+        #expect(throws: GradientFileError.self) { try GradientFile.read(Data(oneStop.utf8)) }
+        let badColor = oneStop.replacingOccurrences(of: "\"#000000\" }", with: "\"#000000\" }, { \"position\": 1, \"color\": \"blue\" }")
+        #expect(throws: GradientFileError.self) { try GradientFile.read(Data(badColor.utf8)) }
+    }
+
+    @Test func savedGradientsGoInTheFileAndUndo() throws {
+        let document = DesignDocument()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        for _ in 0..<2 {
+            undo.beginUndoGrouping()
+            document.saveGradient(gradient, undoManager: undo)
+            undo.endUndoGrouping()
+        }
+        #expect(document.savedGradients.map(\.name) == ["Gradient 1", "Gradient 2"])
+
+        let reopened = DesignDocument()
+        reopened.load(try DesignFile.decoded(from: document.file.encoded()))
+        #expect(reopened.savedGradients == document.savedGradients)
+
+        undo.undo()
+        #expect(document.savedGradients.map(\.name) == ["Gradient 1"])
+        // Files without any leave them out.
+        #expect(DesignDocument().file.gradients == nil)
+    }
+}
+
+struct PaletteDockTests {
+    @Test func heightLeavesTheDesignPanelRoom() {
+        // A tall window takes the height asked for.
+        #expect(PaletteHeight.clamped(440, column: 1000) == 440)
+        // A short one keeps the Design panel its least, with the gap between them.
+        #expect(PaletteHeight.clamped(440, column: 500) == 500 - PaletteHeight.minimumDesignPanel - 8)
+        // The palette never goes below its own least.
+        #expect(PaletteHeight.clamped(40, column: 1000) == PaletteHeight.minimum)
+        #expect(PaletteHeight.clamped(440, column: 200) == PaletteHeight.minimum)
     }
 }
