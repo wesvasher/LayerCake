@@ -2703,6 +2703,19 @@ struct TextToolTests {
         #expect(trailing.height > TextStyle(string: "A").measuredSize().height)
     }
 
+    @Test func negativeLetterSpacingDrawsEveryLetterInsideTheBox() {
+        for spacing in [0.0, -8, 12] as [CGFloat] {
+            let style = TextStyle(string: "Welcome", fontSize: 120, weight: .black, letterSpacing: spacing)
+            let layout = TextLayout(style: style, width: nil)
+            let ink = layout.path.boundingRect
+            #expect(layout.size == style.measuredSize())
+            // The letters reach the box's right side, give or take the spacing after the last one.
+            #expect(abs(ink.maxX - layout.size.width) <= abs(spacing) + 12)
+            #expect(ink.minY >= -1)
+            #expect(ink.maxY <= layout.size.height + 1)
+        }
+    }
+
     @Test func textStyleIsSaved() throws {
         let layer = Layer(name: "T", kind: .text, frame: CGRect(x: 1, y: 2, width: 3, height: 4), fill: .black,
                           text: TextStyle(string: "Hi", fontFamily: "Helvetica", fontSize: 31, weight: .bold, italic: true,

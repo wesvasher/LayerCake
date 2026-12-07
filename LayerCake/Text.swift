@@ -186,14 +186,7 @@ struct TextStyle: Codable, Hashable {
     /// The size the text takes up, wrapped at `width` or, for nil, only at line breaks.
     /// Empty text, or a last line that's empty, is still a line tall.
     func measuredSize(width: CGFloat? = nil) -> CGSize {
-        var measured = string.isEmpty ? " " : string
-        if measured.hasSuffix("\n") { measured += " " }
-        let text = NSAttributedString(string: measured, attributes: attributes())
-        let bounds = text.boundingRect(
-            with: CGSize(width: width ?? 100_000, height: 100_000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        return CGSize(width: max(ceil(bounds.width), 1), height: max(ceil(bounds.height), 1))
+        TextLayout(style: self, width: width).size
     }
 
     /// The font family's name in the inspector.
@@ -224,25 +217,68 @@ extension Layer {
     }
 }
 
-/// A text layer as it's drawn, in its own box.
+/// A text layer as it's drawn, in its own box: the letters' outlines, laid out by
+/// AppKit exactly as the box was measured, so spacing never cuts a letter off, and sharp
+/// at any zoom.
 struct TextLayerView: View {
     let style: TextStyle
     let color: Color
     let size: CGSize
 
     var body: some View {
-        Text(style.string)
-            .font(Font(style.nsFont() as CTFont))
-            .kerning(style.letterSpacing)
-            .lineSpacing(style.extraLineSpacing())
-            .multilineTextAlignment(style.alignment.textAlignment)
-            .foregroundStyle(color)
-            // Auto width only breaks lines at line breaks; the others wrap at the box's width.
-            .fixedSize(horizontal: style.sizing == .autoWidth, vertical: true)
-            .frame(width: style.sizing == .autoWidth ? nil : size.width,
-                   alignment: Alignment(horizontal: style.alignment.horizontal, vertical: .top))
-            .frame(width: size.width, height: size.height,
-                   alignment: Alignment(horizontal: style.alignment.horizontal, vertical: .top))
+        // Auto width lays out at the text's own width, so alignment works between its lines.
+        TextLayout(style: style, width: style.sizing == .autoWidth ? nil : size.width).path
+            .fill(color)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+/// Text laid out with AppKit: how big it is and its letters' outlines, in points from its
+/// top-left corner. Measuring and drawing both come from here, so they always agree.
+struct TextLayout {
+    let size: CGSize
+    let path: Path
+
+    /// Lays out `style`'s text wrapped at `width`, or for nil only at line breaks.
+    init(style: TextStyle, width: CGFloat?) {
+        let storage = NSTextStorage(string: style.string, attributes: style.attributes())
+        let manager = NSLayoutManager()
+        manager.usesFontLeading = true
+        let container = NSTextContainer(size: CGSize(width: width ?? 100_000, height: 100_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+
+        var used = manager.usedRect(for: container)
+        // Empty text is still a line tall.
+        if storage.length == 0 {
+            used.size.height = manager.defaultLineHeight(for: style.nsFont())
+        }
+        // Without a width, lay out again at the text's own width so lines align to each other.
+        if width == nil, style.alignment != .left, storage.length > 0 {
+            container.size = CGSize(width: ceil(used.width), height: 100_000)
+            manager.ensureLayout(for: container)
+        }
+        size = CGSize(width: max(ceil(used.maxX), 1), height: max(ceil(used.maxY), 1))
+
+        let path = CGMutablePath()
+        let glyphs = manager.glyphRange(for: container)
+        for index in glyphs.lowerBound..<glyphs.upperBound {
+            let property = manager.propertyForGlyph(at: index)
+            if property.contains(.null) || property.contains(.controlCharacter) || property.contains(.elastic) { continue }
+            let charIndex = manager.characterIndexForGlyph(at: index)
+            guard let font = storage.attribute(.font, at: charIndex, effectiveRange: nil) as? NSFont else { continue }
+            let line = manager.lineFragmentRect(forGlyphAt: index, effectiveRange: nil)
+            let location = manager.location(forGlyphAt: index)
+            // Glyphs are drawn upward from the baseline; the layer's y goes down.
+            var transform = CGAffineTransform(translationX: line.minX + location.x, y: line.minY + location.y)
+                .scaledBy(x: 1, y: -1)
+            if let glyph = CTFontCreatePathForGlyph(font as CTFont, manager.cgGlyph(at: index), &transform) {
+                path.addPath(glyph)
+            }
+        }
+        self.path = Path(path)
     }
 }
 
