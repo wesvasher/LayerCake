@@ -45,6 +45,7 @@ struct LayerCakeApp: App {
             }
             CommandGroup(after: .pasteboard) {
                 SelectionCommands()
+                ComponentCommands()
                 ResizeToFitCommand()
             }
             CommandGroup(after: .sidebar) {
@@ -74,6 +75,8 @@ struct LayerCakeApp: App {
 extension FocusedValues {
     /// Duplicate, Group and Ungroup for the focused window's selection; nil when nothing is selected.
     @Entry var selectionActions: SelectionActions?
+    /// Create Component, Detach Instance and Go to Component for the focused window's selection.
+    @Entry var componentActions: ComponentActions?
     /// Resizes the focused window's selected frame to fit its contents; nil when no frame is selected.
     @Entry var resizeToFit: ResizeToFitAction?
     /// Zooms the focused window's canvas in or out.
@@ -131,6 +134,37 @@ struct SelectionCommands: View {
         Button("Ungroup") { actions?.ungroup() }
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(actions?.canUngroup != true)
+    }
+}
+
+/// What Edit → Create Component, Detach Instance and Go to Component do. Each is nil when
+/// it doesn't apply to the selection. Compared by the selection.
+struct ComponentActions: Equatable {
+    let selection: Selection?
+    let create: (() -> Void)?
+    let detach: (() -> Void)?
+    let goToComponent: (() -> Void)?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selection == rhs.selection && (lhs.create == nil) == (rhs.create == nil)
+            && (lhs.detach == nil) == (rhs.detach == nil) && (lhs.goToComponent == nil) == (rhs.goToComponent == nil)
+    }
+}
+
+/// Edit → Create Component (⌥⌘K), Detach Instance (⌥⌘B) and Go to Component, as in Figma.
+struct ComponentCommands: View {
+    @FocusedValue(\.componentActions) private var actions
+
+    var body: some View {
+        Divider()
+        Button("Create Component") { actions?.create?() }
+            .keyboardShortcut("k", modifiers: [.command, .option])
+            .disabled(actions?.create == nil)
+        Button("Detach Instance") { actions?.detach?() }
+            .keyboardShortcut("b", modifiers: [.command, .option])
+            .disabled(actions?.detach == nil)
+        Button("Go to Component") { actions?.goToComponent?() }
+            .disabled(actions?.goToComponent == nil)
     }
 }
 

@@ -102,20 +102,7 @@ struct DocumentWindow: View {
                     .sharedBackgroundVisibility(.hidden)
                     // Pinned to the right of the window's top bar.
                     ToolbarItem(placement: .primaryAction) {
-                        Menu {
-                            // Turns on the frame tool, like pressing F.
-                            Button("Artboard", systemImage: "number") { tool = .frame }
-                            Divider()
-                            ForEach(Layer.Kind.shapes, id: \.self) { kind in
-                                // Into the frame the Layers panel shows, or loose in the middle of the view.
-                                Button(kind.title, systemImage: kind.systemImage) {
-                                    document.addShape(kind, canvasMiddle: camera.visibleMiddle, undoManager: undoManager)
-                                }
-                            }
-                        } label: {
-                            Label("Add", systemImage: "plus")
-                        }
-                        .help("Add an artboard (F) or a shape")
+                        AddMenu(document: document, camera: camera) { tool = .frame }
                     }
                 }
         }
@@ -123,6 +110,8 @@ struct DocumentWindow: View {
         // Edit → Duplicate (⌘D), Group (⌘G) and Ungroup (⇧⌘G) act on this window's
         // selected shapes and groups, and are off without any.
         .focusedSceneValue(\.selectionActions, selectionActions)
+        // Edit → Create Component (⌥⌘K), Detach Instance (⌥⌘B) and Go to Component.
+        .focusedSceneValue(\.componentActions, componentActions)
         // Object → Resize to Fit (⌥⇧⌘R), for the selected frame.
         .focusedSceneValue(\.resizeToFit, document.selectedArtboard.map(\.id).map { id in
             ResizeToFitAction(artboardID: id) { document.resizeToFit(id, undoManager: undoManager) }
@@ -163,6 +152,25 @@ struct DocumentWindow: View {
         .onChange(of: designCollapsed) { _, collapsed in
             document.updateViewState(makeDefault: true) { $0.designPanelCollapsed = collapsed }
         }
+    }
+
+    private var componentActions: ComponentActions {
+        let items = document.selectedItemIDs
+        let instance = document.selectedLayer.flatMap { $0.kind == .instance ? $0 : nil }
+        var create: (() -> Void)?
+        if !items.isEmpty {
+            create = { document.createComponent(from: items, undoManager: undoManager) }
+        } else if let frame = document.selectedArtboard, !document.isComponent(frame.id) {
+            create = { document.createComponent(fromArtboard: frame.id, undoManager: undoManager) }
+        }
+        return ComponentActions(
+            selection: document.selection,
+            create: create,
+            detach: instance.map { layer in { document.detachInstance(layer.id, undoManager: undoManager) } },
+            goToComponent: instance?.componentID.flatMap { id in
+                document.isComponent(id) ? { document.showComponent(id) } : nil
+            }
+        )
     }
 
     private var selectionActions: SelectionActions? {
@@ -265,7 +273,8 @@ struct DocumentWindow: View {
             importingFigma = nil
             switch result {
             case .success(let imported):
-                document.addImportedPages(imported.pages, images: imported.images, undoManager: undoManager)
+                document.addImportedPages(imported.pages, components: imported.components, images: imported.images,
+                                          undoManager: undoManager)
                 figmaReport = FigmaImportSummary(report: imported.report, pageCount: imported.pages.count)
             case .failure(let error):
                 NSApp.presentError(error)
@@ -487,6 +496,7 @@ struct CanvasView: View {
                     if !layersCollapsed {
                         CanvasNavigator(page: document.currentPage, images: document.images,
                                         camera: camera, zoomToFit: document.zoomToFitPage, canvasSize: canvasSize)
+                            .environment(\.componentLibrary, document.componentLibrary)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
@@ -598,15 +608,18 @@ struct CanvasView: View {
     /// Every artboard at its own position on the canvas. Names are drawn separately, in `frameLabels`.
     private var artboards: some View {
         let live = liveArtboardIDs
+        let library = document.componentLibrary
         // Frames well off screen aren't drawn at all, unless something is going on in them.
         let shown = viewport.visibleRect(in: canvasSize).insetBy(dx: -200 / viewport.zoom, dy: -200 / viewport.zoom)
         return ZStack(alignment: .topLeading) {
             ForEach(document.artboards.filter { $0.isCanvas || live.contains($0.id) || $0.canvasFrame.intersects(shown) }) { artboard in
-                artboardView(artboard, isLive: artboard.isCanvas || live.contains(artboard.id))
+                artboardView(artboard, isLive: artboard.isCanvas || live.contains(artboard.id), library: library)
                     .offset(x: artboard.origin.x, y: artboard.origin.y)
                     .zIndex(shapeMove?.source == artboard.id ? 1 : 0)
             }
         }
+        // Instances in live layers draw from this.
+        .environment(\.componentLibrary, library)
     }
 
     /// A click on a frame drawn flat: selects the shape under the pointer, as clicking its
@@ -642,7 +655,7 @@ struct CanvasView: View {
     }
 
     @ViewBuilder
-    private func artboardView(_ artboard: Artboard, isLive: Bool) -> some View {
+    private func artboardView(_ artboard: Artboard, isLive: Bool, library: ComponentLibrary) -> some View {
         let isSelected = document.selectedArtboardID == artboard.id
         let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
         let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
@@ -650,7 +663,7 @@ struct CanvasView: View {
             // Loose shapes: no edges to highlight, move or resize.
             ArtboardView(artboard: artboard, document: document, camera: camera) { shapeMove = $0 }
         } else if !isLive {
-            FlatArtboardView(artboard: artboard, images: document.images)
+            FlatArtboardView(artboard: artboard, images: document.images, library: library)
                 .equatable()
                 .clipped()
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
@@ -1000,6 +1013,11 @@ struct ArtboardView: View {
             document.beginEditingVector(item)
             return
         }
+        // Double-clicking an instance goes to its component, to edit it there.
+        if layer.kind == .instance, NSApp.currentEvent?.clickCount == 2, let id = layer.componentID, document.isComponent(id) {
+            document.showComponent(id)
+            return
+        }
         if flags.contains(.command) {
             document.reveal(item)
         } else if flags.contains(.shift) {
@@ -1029,8 +1047,27 @@ struct ArtboardView: View {
             .disabled(artboard.isLocked(layer.id))
             Divider()
         }
+        if layer.kind == .instance {
+            Button("Go to Component", systemImage: Layer.Kind.componentSymbol) {
+                if let id = layer.componentID { document.showComponent(id) }
+            }
+            .disabled(layer.componentID.map(document.isComponent) != true)
+            Button("Detach Instance", systemImage: "square.dashed") {
+                document.detachInstance(layer.id, undoManager: undoManager)
+            }
+            if !layer.overrides.isEmpty {
+                Button("Reset Changes", systemImage: "arrow.counterclockwise") {
+                    document.resetOverrides(layer.id, undoManager: undoManager)
+                }
+            }
+            Divider()
+        }
         // The whole selection when the shape is part of it, else just this shape.
         let items = document.selectedItemIDs.contains(layer.id) ? document.selectedItemIDs : [layer.id]
+        Button("Create Component", systemImage: Layer.Kind.componentSymbol) {
+            document.createComponent(from: items, undoManager: undoManager)
+        }
+        Divider()
         Button(items.count == 1 ? "Delete" : "Delete \(items.count) Layers", systemImage: "trash", role: .destructive) {
             document.delete(items, undoManager: undoManager)
         }
@@ -1415,6 +1452,8 @@ struct LayerArtwork: View {
                 .clipShape(layer.cornerShape)
             case .text:
                 if let style = layer.text { TextLayerView(style: style, color: layer.fill, size: layer.frame.size) }
+            case .instance:
+                InstanceArtwork(layer: layer, images: images)
             }
         }
         .opacity(layer.opacity)
@@ -1539,7 +1578,9 @@ struct InspectorView: View {
                         TextSection(document: document, layer: layer)
                     }
                     AppearanceSection(document: document, layer: layer)
-                    if layer.kind == .image {
+                    if layer.kind == .instance {
+                        InstanceSection(document: document, layer: layer)
+                    } else if layer.kind == .image {
                         imageSettings(layer)
                     } else if layer.kind == .vector {
                         VectorSection(document: document, layer: layer)
@@ -1615,7 +1656,8 @@ struct InspectorView: View {
 
     @ViewBuilder
     private func artboardSettings(_ artboard: Artboard) -> some View {
-        NameHeader(name: binding(artboard, \.name, action: "Rename Artboard", coalesce: true), detail: "Artboard")
+        NameHeader(name: binding(artboard, \.name, action: "Rename Artboard", coalesce: true),
+                   detail: document.isComponent(artboard.id) ? "Component" : "Artboard")
         InspectorSection("Size") {
             InspectorRow {
                 artboardBox("W", artboard, \.size.width)

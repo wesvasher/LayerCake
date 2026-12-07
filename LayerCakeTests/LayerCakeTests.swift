@@ -532,7 +532,8 @@ struct PageTests {
 
     @Test func newDocumentHasOnePage() {
         let document = DesignDocument()
-        #expect(document.pages.map(\.name) == ["Canvas 1"])
+        #expect(document.pages.map(\.name) == ["Canvas 1", "Components"])
+        #expect(document.componentsPage?.holdsComponents == true)
         #expect(document.currentPage.artboards == document.artboards)
     }
 
@@ -543,13 +544,13 @@ struct PageTests {
         document.selectedLayerID = document.artboards[0].layers[0].id
 
         step(undo) { document.addPage(undoManager: undo) }
-        #expect(document.pages.map(\.name) == ["Canvas 1", "Canvas 2"])
+        #expect(document.pages.map(\.name) == ["Canvas 1", "Canvas 2", "Components"])
         #expect(document.currentPageID != firstPage)
         #expect(document.artboards.isEmpty)
         #expect(document.selection == nil)
 
         undo.undo()
-        #expect(document.pages.count == 1)
+        #expect(document.pages.count == 2)
         #expect(document.currentPageID == firstPage)
         #expect(document.selectedLayerID == document.artboards[0].layers[0].id)
     }
@@ -582,19 +583,30 @@ struct PageTests {
         let first = document.currentPageID
         let second = document.addPage(undoManager: nil)
 
+        let components = document.componentsPage!.id
         step(undo) { document.deletePage(second, undoManager: undo) }
-        #expect(document.pages.map(\.id) == [first])
+        #expect(document.pages.map(\.id) == [first, components])
         #expect(document.currentPageID == first)
 
         undo.undo()
-        #expect(document.pages.map(\.id) == [first, second])
+        #expect(document.pages.map(\.id) == [first, second, components])
         #expect(document.currentPageID == second)
     }
 
     @Test func theLastPageCannotBeDeleted() {
         let document = DesignDocument()
         document.deletePage(document.currentPageID, undoManager: nil)
-        #expect(document.pages.count == 1)
+        #expect(document.pages.count == 2)
+    }
+
+    @Test func theComponentsCanvasCannotBeDeletedOrRenamed() {
+        let document = DesignDocument()
+        document.addPage(undoManager: nil)
+        let components = document.componentsPage!.id
+        document.deletePage(components, undoManager: nil)
+        document.renamePage(components, to: "Stuff", undoManager: nil)
+        #expect(document.componentsPage?.name == "Components")
+        #expect(document.pages.count == 3)
     }
 
     @Test func newFramesGoToTheRightOfTheOthersAndAreSelected() {
@@ -1006,7 +1018,7 @@ struct DesignFileTests {
 
     @Test func anUntitledDesignHasOneEmptyFrame() {
         let document = DesignDocument.untitled()
-        #expect(document.pages.count == 1)
+        #expect(document.pages.count == 2)
         #expect(document.artboards.map(\.name) == ["Artboard 1"])
         #expect(document.artboards[0].layers.isEmpty)
     }
@@ -2860,5 +2872,176 @@ struct FlatClickTests {
         #expect(board.layer(at: CGPoint(x: 10, y: 10))?.id == bottom.id)
         #expect(board.layer(at: CGPoint(x: 200, y: 40))?.id == turned.id)
         #expect(board.layer(at: CGPoint(x: 240, y: 5)) == nil)
+    }
+}
+
+@MainActor
+struct ComponentTests {
+    /// A document whose first frame's first two layers became a component.
+    func documentWithComponent() throws -> (DesignDocument, Artboard.ID, Layer.ID) {
+        let document = DesignDocument()
+        let ids = Array(document.artboards[0].layers.prefix(2).map(\.id))
+        let component = try #require(document.createComponent(from: Set(ids), undoManager: nil))
+        let instance = try #require(document.artboards[0].layers.first { $0.kind == .instance })
+        return (document, component, instance.id)
+    }
+
+    @Test func creatingAComponentMovesTheLayersAndLeavesAnInstance() throws {
+        let document = DesignDocument()
+        let originals = Array(document.artboards[0].layers.prefix(2))
+        let bounds = originals.map(\.frame).reduce(originals[0].frame) { $0.union($1) }
+        let (made, component, instanceID) = (document, try #require(document.createComponent(
+            from: Set(originals.map(\.id)), undoManager: nil)), document.selectedItemIDs.first)
+        let board = try #require(made.componentsPage?.frames.first { $0.id == component })
+        #expect(board.layers.count == 2)
+        #expect(board.size == bounds.size)
+        let instance = try #require(made.artboards[0].layers.first { $0.id == instanceID })
+        #expect(instance.kind == .instance)
+        #expect(instance.componentID == component)
+        #expect(instance.frame == bounds)
+        #expect(!made.artboards[0].layers.contains { originals.map(\.id).contains($0.id) })
+    }
+
+    @Test func instancesStretchTheirComponentAndApplyTheirChanges() throws {
+        let (document, component, instanceID) = try documentWithComponent()
+        let board = try #require(document.componentLibrary.boards[component])
+        var instance = try #require(document.layer(withID: instanceID))
+        instance.frame.size = CGSize(width: board.size.width * 2, height: board.size.height)
+        let first = board.layers[0]
+        instance.overrides[first.id.uuidString] = LayerOverride(isHidden: true, fill: Color.red.resolve(in: EnvironmentValues()))
+        let contents = try #require(document.componentLibrary.contents(of: instance))
+        #expect(contents.size == instance.frame.size)
+        #expect(contents.layers[0].frame.width == first.frame.width * 2)
+        #expect(contents.layers[0].frame.minX == first.frame.minX * 2)
+        #expect(contents.layers[0].isHidden)
+        #expect(contents.layers[0].fill.resolve(in: EnvironmentValues()) == Color.red.resolve(in: EnvironmentValues()))
+        #expect(contents.layers[1] .isHidden == board.layers[1].isHidden)
+    }
+
+    @Test func insertingPlacesAnotherInstance() throws {
+        let (document, component, _) = try documentWithComponent()
+        let id = try #require(document.insertInstance(of: component, canvasMiddle: .zero, undoManager: nil))
+        #expect(document.layer(withID: id)?.componentID == component)
+        #expect(document.artboards.flatMap(\.layers).filter { $0.componentID == component }.count == 2)
+    }
+
+    @Test func detachingGivesAGroupOfCopies() throws {
+        let (document, component, instanceID) = try documentWithComponent()
+        let componentLayers = try #require(document.componentLibrary.boards[component]).layers
+        let group = try #require(document.detachInstance(instanceID, undoManager: nil))
+        let artboard = document.artboards[0]
+        #expect(artboard.group(withID: group) != nil)
+        let members = artboard.layers.filter { $0.groupID == group }
+        #expect(members.count == componentLayers.count)
+        #expect(Set(members.map(\.id)).isDisjoint(with: componentLayers.map(\.id)))
+        #expect(!artboard.layers.contains { $0.kind == .instance })
+    }
+
+    @Test func instancesSurviveSaving() throws {
+        let (document, component, instanceID) = try documentWithComponent()
+        let key = try #require(document.componentLibrary.boards[component]?.layers.first?.id.uuidString)
+        document.updateLayer(instanceID, actionName: "", undoManager: nil) {
+            $0.overrides[key] = LayerOverride(isHidden: true)
+        }
+        let file = document.file
+        #expect(file.version == 3)
+        let loaded = DesignDocument.untitled()
+        loaded.load(try DesignFile.decoded(from: file.encoded()))
+        let instance = try #require(loaded.layer(withID: instanceID))
+        #expect(instance.componentID == component)
+        #expect(instance.overrides[key]?.isHidden == true)
+        #expect(loaded.isComponent(component))
+    }
+}
+
+@MainActor
+struct FigmaComponentImportTests {
+    static func guid(_ local: Int) -> KiwiValue { .object(["sessionID": .int(1), "localID": .int(local)]) }
+
+    static func solid(_ r: Double, _ g: Double, _ b: Double) -> KiwiValue {
+        .array([.object(["type": .string("SOLID"), "color": .object(["r": .double(r), "g": .double(g), "b": .double(b), "a": .double(1)])])])
+    }
+
+    static func node(_ id: Int, parent: Int?, _ type: String, _ name: String, x: Double = 0, y: Double = 0,
+                     w: Double = 0, h: Double = 0, position: String = "a", extra: [String: KiwiValue] = [:]) -> KiwiValue {
+        var fields: [String: KiwiValue] = [
+            "guid": guid(id), "type": .string(type), "name": .string(name),
+            "size": .object(["x": .double(w), "y": .double(h)]),
+            "transform": .object(["m00": .double(1), "m11": .double(1), "m02": .double(x), "m12": .double(y)]),
+        ]
+        if let parent { fields["parentIndex"] = .object(["guid": guid(parent), "position": .string(position)]) }
+        return .object(fields.merging(extra) { _, new in new })
+    }
+
+    static func override(_ path: [Int], _ changes: [String: KiwiValue]) -> KiwiValue {
+        .object(changes.merging(["guidPath": .object(["guids": .array(path.map(guid))])]) { _, new in new })
+    }
+
+    static func instance(of symbol: Int, overrides: [KiwiValue]) -> [String: KiwiValue] {
+        ["symbolData": .object(["symbolID": guid(symbol), "symbolOverrides": .array(overrides)])]
+    }
+
+    /// A Button component (a red background and a blue dot), a Card component holding a
+    /// Button, and on the page a Button with a green dot and a Card whose button hides its dot.
+    static func importFile() -> FigmaImportResult {
+        let nodes: [KiwiValue] = [
+            node(0, parent: nil, "DOCUMENT", "Document"),
+            node(1, parent: 0, "CANVAS", "Page 1"),
+            node(10, parent: 1, "SYMBOL", "Button", w: 100, h: 40, position: "a"),
+            node(11, parent: 10, "RECTANGLE", "Background", w: 100, h: 40, position: "a", extra: ["fillPaints": solid(1, 0, 0)]),
+            node(12, parent: 10, "RECTANGLE", "Dot", x: 10, y: 10, w: 20, h: 20, position: "b", extra: ["fillPaints": solid(0, 0, 1)]),
+            node(20, parent: 1, "SYMBOL", "Card", x: 0, y: 100, w: 200, h: 100, position: "b"),
+            node(21, parent: 20, "INSTANCE", "Button", x: 10, y: 10, w: 100, h: 40, extra: instance(of: 10, overrides: [])),
+            node(30, parent: 1, "INSTANCE", "Green Button", x: 300, y: 0, w: 100, h: 40, position: "c",
+                 extra: instance(of: 10, overrides: [override([12], ["fillPaints": solid(0, 1, 0)])])),
+            node(40, parent: 1, "INSTANCE", "Plain Card", x: 300, y: 100, w: 200, h: 100, position: "d",
+                 extra: instance(of: 20, overrides: [override([21, 12], ["visible": .bool(false)])])),
+        ]
+        var importer = FigmaImporter(file: FigmaFile(document: .object(["nodeChanges": .array(nodes)])))
+        return importer.run()
+    }
+
+    @Test func componentsBecomeFramesForTheComponentsCanvas() {
+        let result = Self.importFile()
+        #expect(result.components.map(\.name) == ["Button", "Card"])
+        #expect(result.report.componentCount == 2)
+        let card = result.components[1]
+        let nested = card.layers.first { $0.kind == .instance }
+        #expect(nested?.componentID == result.components[0].id)
+    }
+
+    @Test func instancesStayLinkedAndKeepWhatTheyChange() throws {
+        let result = Self.importFile()
+        let library = ComponentLibrary(boards: Dictionary(uniqueKeysWithValues: result.components.map { ($0.id, $0) }))
+        let button = result.components[0], card = result.components[1]
+        let dot = try #require(button.layers.first { $0.name == "Dot" })
+        let nested = try #require(card.layers.first { $0.kind == .instance })
+        let page = try #require(result.pages.first)
+        let instances = page.artboards.flatMap(\.layers).filter { $0.kind == .instance }
+
+        let green = try #require(instances.first { $0.name == "Green Button" })
+        #expect(green.componentID == button.id)
+        #expect(green.overrides.count == 1)
+        let shown = try #require(library.contents(of: green)?.layers.first { $0.name == "Dot" })
+        #expect(shown.fill.resolve(in: EnvironmentValues()) == Color(.sRGB, red: 0, green: 1, blue: 0).resolve(in: EnvironmentValues()))
+
+        let plain = try #require(instances.first { $0.name == "Plain Card" })
+        #expect(plain.componentID == card.id)
+        #expect(plain.overrides.keys.sorted() == [nested.id.uuidString + "/" + dot.id.uuidString])
+        #expect(plain.overrides.values.first?.isHidden == true)
+        // The components placed on the page are instances of themselves, unchanged.
+        let placed = instances.filter { $0.name == "Button" || $0.name == "Card" }
+        #expect(placed.count == 2)
+        #expect(placed.allSatisfy { $0.overrides.isEmpty })
+    }
+
+    @Test func importingPutsComponentsOnTheComponentsCanvas() {
+        let result = Self.importFile()
+        let document = DesignDocument()
+        document.addImportedPages(result.pages, components: result.components, images: result.images, undoManager: nil)
+        #expect(document.componentsPage?.frames.map(\.name) == ["Button", "Card"])
+        #expect(document.pages.last?.holdsComponents == true)
+        let frames = document.componentsPage?.frames ?? []
+        #expect(frames[1].origin.x > frames[0].canvasFrame.maxX)
     }
 }

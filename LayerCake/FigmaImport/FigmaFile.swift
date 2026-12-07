@@ -21,6 +21,12 @@ struct FigmaFile {
     /// Image files by their hash, as named in image paints.
     let images: [String: Data]
 
+    /// A file made from an already decoded document, as tests build them.
+    init(document: KiwiValue, images: [String: Data] = [:]) {
+        self.document = document
+        self.images = images
+    }
+
     init(contentsOf url: URL) throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         try self.init(data: data)

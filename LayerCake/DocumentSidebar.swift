@@ -73,16 +73,24 @@ private struct PagesSection: View {
                 get: { document.currentPageID },
                 set: { if let id = $0 { document.showPage(id) } }
             )) {
-                ForEach(document.pages) { page in
-                    row(for: page)
-                        .tag(page.id)
-                        .contextMenu {
-                            Button("Rename") { startRenaming(page) }
-                            Button("Delete Canvas", role: .destructive) {
-                                document.deletePage(page.id, undoManager: undoManager)
+                ForEach(document.pagesForSidebar) { page in
+                    if page.holdsComponents {
+                        // Always there and always first: every component, ready to edit.
+                        Label(page.name, systemImage: Layer.Kind.componentSymbol)
+                            .badge(page.frames.count)
+                            .help("Your components. Select layers and choose Edit → Create Component (⌥⌘K) to add one.")
+                            .tag(page.id)
+                    } else {
+                        row(for: page)
+                            .tag(page.id)
+                            .contextMenu {
+                                Button("Rename") { startRenaming(page) }
+                                Button("Delete Canvas", role: .destructive) {
+                                    document.deletePage(page.id, undoManager: undoManager)
+                                }
+                                .disabled(document.pages.filter { !$0.holdsComponents }.count == 1)
                             }
-                            .disabled(document.pages.count == 1)
-                        }
+                    }
                 }
             }
             .listStyle(.sidebar)

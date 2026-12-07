@@ -5,6 +5,8 @@ import SwiftUI
 struct Layer: Identifiable, Hashable {
     enum Kind: String, CaseIterable, Codable {
         case rectangle, ellipse, line, arrow, vector, image, text
+        /// A use of a component: draws the component's contents, kept in step with it.
+        case instance
 
         /// The kinds the Add menu makes. Vectors and images come from files instead.
         static let shapes: [Kind] = [.rectangle, .ellipse, .line, .arrow]
@@ -19,6 +21,7 @@ struct Layer: Identifiable, Hashable {
             case .vector: "Vector"
             case .image: "Image"
             case .text: "Text"
+            case .instance: "Instance"
             }
         }
 
@@ -32,13 +35,17 @@ struct Layer: Identifiable, Hashable {
             case .vector: "point.bottomleft.forward.to.point.topright.scurvepath"
             case .image: "photo"
             case .text: "textformat"
+            case .instance: Self.componentSymbol
             }
         }
+
+        /// The symbol for components and their instances, like Figma's diamond.
+        static let componentSymbol = "diamond"
 
         /// A new shape's size, like Figma's defaults. Lines and arrows are thin and wide.
         var defaultSize: CGSize {
             switch self {
-            case .rectangle, .ellipse, .vector, .image: CGSize(width: 100, height: 100)
+            case .rectangle, .ellipse, .vector, .image, .instance: CGSize(width: 100, height: 100)
             case .line: CGSize(width: 200, height: 2)
             case .arrow: CGSize(width: 200, height: 16)
             case .text: CGSize(width: 1, height: 1)
@@ -50,7 +57,7 @@ struct Layer: Identifiable, Hashable {
             switch self {
             case .rectangle, .ellipse: Color(red: 217 / 255, green: 217 / 255, blue: 217 / 255)
             case .line, .arrow, .vector, .text: .black
-            case .image: .clear
+            case .image, .instance: .clear
             }
         }
     }
@@ -89,6 +96,11 @@ struct Layer: Identifiable, Hashable {
     var vector: VectorGraphic? = nil
     /// For a text layer, its words and how they're set.
     var text: TextStyle? = nil
+    /// For an instance, the component it shows: an artboard on the Components canvas.
+    var componentID: Artboard.ID? = nil
+    /// For an instance, what it changes in its component's layers, by the path of layer
+    /// IDs that leads to each (see `ComponentLibrary`).
+    var overrides: [String: LayerOverride] = [:]
 
     /// The smoothing that looks like iOS app icons.
     static let iOSCornerSmoothing: CGFloat = 0.6
@@ -247,6 +259,12 @@ struct Page: Identifiable, Hashable, Codable {
     /// The canvas color behind everything, or nil for the app's own light or dark grey.
     /// Missing in older files.
     var background: Color.Resolved? = nil
+    /// Set on the Components canvas, whose frames are the document's components. Every
+    /// document has one; nil (not saved) on every other canvas.
+    var isComponentLibrary: Bool? = nil
+
+    /// Whether this is the Components canvas.
+    var holdsComponents: Bool { isComponentLibrary == true }
 
     /// Its frames, without the canvas board.
     var frames: [Artboard] { artboards.filter { !$0.isCanvas } }
@@ -460,7 +478,7 @@ final class DesignDocument {
 
     var currentPage: Page { pages[currentPageIndex] }
 
-    private var currentPageIndex: Int {
+    var currentPageIndex: Int {
         pages.firstIndex { $0.id == currentPageID } ?? 0
     }
 
@@ -561,7 +579,7 @@ final class DesignDocument {
 
     /// The current page's canvas board's index, adding an empty one on top if there's none.
     /// Call inside a change that records undo.
-    private func canvasBoardIndex() -> Int {
+    func canvasBoardIndex() -> Int {
         if let index = artboards.firstIndex(where: \.isCanvas) { return index }
         artboards.append(Artboard(name: Artboard.canvasName, size: CGSize(width: 1, height: 1),
                                   background: .clear, layers: [], isCanvas: true))
@@ -597,6 +615,7 @@ final class DesignDocument {
         let page = Page(name: Page.defaultName(1), artboards: artboards)
         pages = [page]
         currentPageID = page.id
+        ensureComponentsPage()
     }
 
     /// A new, untitled design: one page with one empty frame, laid out like the last
@@ -639,6 +658,7 @@ final class DesignDocument {
     func load(_ file: DesignFile) {
         guard !file.pages.isEmpty else { return }
         pages = file.pages
+        ensureComponentsPage()
         images = Dictionary(uniqueKeysWithValues: (file.images ?? [:]).compactMap { key, asset in
             UUID(uuidString: key).map { ($0, asset) }
         })
@@ -700,21 +720,28 @@ final class DesignDocument {
     func addPage(undoManager: UndoManager?) -> Page.ID {
         let page = Page(name: Self.nextName(Page.namePrefix, existing: pages.map(\.name)), artboards: [])
         changeStructure(actionName: "New Canvas", undoManager: undoManager) {
-            pages.append(page)
+            // Before the Components canvas, which stays last.
+            pages.insert(page, at: componentsPageIndex ?? pages.count)
             currentPageID = page.id
             selection = nil
         }
         return page.id
     }
 
-    /// Adds the canvases made from a Figma file after the others, with their images, as one
-    /// undo step, and shows the first.
-    func addImportedPages(_ imported: [Page], images newImages: [UUID: ImageAsset], undoManager: UndoManager?) {
-        guard let first = imported.first else { return }
+    /// Adds the canvases made from a Figma file after the others, its components to the
+    /// Components canvas and its images, as one undo step, and shows the first canvas.
+    func addImportedPages(_ imported: [Page], components: [Artboard] = [], images newImages: [UUID: ImageAsset],
+                          undoManager: UndoManager?) {
+        guard !imported.isEmpty || !components.isEmpty else { return }
         images.merge(newImages) { existing, _ in existing }
         changeStructure(actionName: "Import Figma File", undoManager: undoManager) {
-            pages.append(contentsOf: imported)
-            currentPageID = first.id
+            for component in components { insertComponent(component) }
+            pages.insert(contentsOf: imported, at: componentsPageIndex ?? pages.count)
+            if let first = imported.first {
+                currentPageID = first.id
+            } else if let c = componentsPage {
+                currentPageID = c.id
+            }
             selection = nil
         }
     }
@@ -730,19 +757,24 @@ final class DesignDocument {
 
     func renamePage(_ id: Page.ID, to name: String, undoManager: UndoManager?) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let p = pages.firstIndex(where: { $0.id == id }), pages[p].name != name else { return }
+        guard !name.isEmpty, let p = pages.firstIndex(where: { $0.id == id }), pages[p].name != name,
+              !pages[p].holdsComponents else { return }
         changeStructure(actionName: "Rename Canvas", undoManager: undoManager) {
             pages[p].name = name
         }
     }
 
-    /// Deletes a page and everything on it. The last page can't be deleted.
+    /// Deletes a page and everything on it. The last page can't be deleted, nor can the
+    /// Components canvas.
     func deletePage(_ id: Page.ID, undoManager: UndoManager?) {
-        guard pages.count > 1, let p = pages.firstIndex(where: { $0.id == id }) else { return }
+        guard pages.filter({ !$0.holdsComponents }).count > 1, let p = pages.firstIndex(where: { $0.id == id }),
+              !pages[p].holdsComponents else { return }
         changeStructure(actionName: "Delete Canvas", undoManager: undoManager) {
             pages.remove(at: p)
             if currentPageID == id {
-                currentPageID = pages[min(p, pages.count - 1)].id
+                // The canvas that took its place, or the one before; not the Components canvas.
+                let regular = pages.indices.filter { !pages[$0].holdsComponents }
+                currentPageID = pages[regular.first { $0 >= p } ?? regular.last ?? 0].id
                 selection = nil
             }
         }
@@ -1264,7 +1296,7 @@ final class DesignDocument {
 
     /// Makes a change to pages or artboards as one undo step that puts back every page,
     /// the current page and the selection exactly as they were.
-    private func changeStructure(actionName: String, undoManager: UndoManager?, _ change: () -> Void) {
+    func changeStructure(actionName: String, undoManager: UndoManager?, _ change: () -> Void) {
         let before = snapshot
         change()
         lastCoalesceKey = nil
@@ -1499,7 +1531,7 @@ final class DesignDocument {
     }
 
     /// Where an artboard is, on any page.
-    private func locate(artboard id: Artboard.ID) -> (page: Int, artboard: Int)? {
+    func locate(artboard id: Artboard.ID) -> (page: Int, artboard: Int)? {
         for (p, page) in pages.enumerated() {
             if let a = page.artboards.firstIndex(where: { $0.id == id }) { return (p, a) }
         }
@@ -1507,7 +1539,7 @@ final class DesignDocument {
     }
 
     /// Where a shape or group is, on any page.
-    private func locate(item id: UUID) -> (page: Int, artboard: Int)? {
+    func locate(item id: UUID) -> (page: Int, artboard: Int)? {
         for (p, page) in pages.enumerated() {
             if let a = page.artboards.firstIndex(where: { $0.contains(item: id) }) { return (p, a) }
         }
@@ -1515,14 +1547,14 @@ final class DesignDocument {
     }
 
     /// The artboard holding all of these items, or nil when there are none or they're spread out.
-    private func locate(items: Set<UUID>) -> (page: Int, artboard: Int)? {
+    func locate(items: Set<UUID>) -> (page: Int, artboard: Int)? {
         guard let first = items.first, let (p, a) = locate(item: first),
               items.allSatisfy({ pages[p].artboards[a].contains(item: $0) }) else { return nil }
         return (p, a)
     }
 
     /// Where a layer is, on any page.
-    private func locate(layer id: Layer.ID) -> (page: Int, artboard: Int, layer: Int)? {
+    func locate(layer id: Layer.ID) -> (page: Int, artboard: Int, layer: Int)? {
         for (p, page) in pages.enumerated() {
             for (a, artboard) in page.artboards.enumerated() {
                 if let l = artboard.layers.firstIndex(where: { $0.id == id }) { return (p, a, l) }

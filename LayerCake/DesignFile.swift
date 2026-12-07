@@ -12,7 +12,8 @@ extension UTType {
 struct DesignFile: Codable, Sendable, Equatable {
     /// Raised when the file format changes in a way older versions can't read.
     /// Version 2 added images; a file without any is still written as version 1.
-    static let currentVersion = 2
+    /// Version 3 added component instances; a file without any is written as before.
+    static let currentVersion = 3
 
     var version = DesignFile.currentVersion
     var pages: [Page]
@@ -56,11 +57,14 @@ extension DesignDocument: @MainActor Document {
     /// What's saved: every page, the current page, and the images still in use.
     /// The selection isn't saved.
     var file: DesignFile {
-        let used = Set(pages.flatMap(\.artboards).flatMap(\.layers).compactMap(\.imageID))
+        let layers = pages.flatMap(\.artboards).flatMap(\.layers)
+        // Instances can show their own picture in place of their component's.
+        let used = Set(layers.compactMap(\.imageID) + layers.flatMap { $0.overrides.values.compactMap(\.imageID) })
         let saved = images.filter { used.contains($0.key) }
+        let hasInstances = pages.contains { $0.artboards.contains { $0.layers.contains { $0.kind == .instance } } }
         return DesignFile(
-            // Version 1 apps can open files without images.
-            version: saved.isEmpty ? 1 : DesignFile.currentVersion,
+            // Older apps can open files without the newer things in them.
+            version: hasInstances ? 3 : saved.isEmpty ? 1 : 2,
             pages: pages,
             currentPageID: currentPageID,
             images: saved.isEmpty ? nil : Dictionary(uniqueKeysWithValues: saved.map { ($0.key.uuidString, $0.value) }),
@@ -95,7 +99,7 @@ extension DesignDocument: @MainActor Document {
 
 extension Layer: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector, text
+        case id, name, kind, frame, fill, groupID, isHidden, isLocked, imageID, rotation, flipX, flipY, opacity, cornerRadius, cornerRadii, separateCorners, smoothCorners, cornerSmoothing, vector, text, componentID, overrides
     }
 
     init(from decoder: Decoder) throws {
@@ -121,7 +125,9 @@ extension Layer: Codable {
             smoothCorners: try c.decodeIfPresent(Bool.self, forKey: .smoothCorners) ?? false,
             cornerSmoothing: try c.decodeIfPresent(CGFloat.self, forKey: .cornerSmoothing) ?? Layer.iOSCornerSmoothing,
             vector: try c.decodeIfPresent(VectorGraphic.self, forKey: .vector),
-            text: try c.decodeIfPresent(TextStyle.self, forKey: .text)
+            text: try c.decodeIfPresent(TextStyle.self, forKey: .text),
+            componentID: try c.decodeIfPresent(UUID.self, forKey: .componentID),
+            overrides: try c.decodeIfPresent([String: LayerOverride].self, forKey: .overrides) ?? [:]
         )
     }
 
@@ -152,6 +158,8 @@ extension Layer: Codable {
         if cornerSmoothing != Layer.iOSCornerSmoothing { try c.encode(cornerSmoothing, forKey: .cornerSmoothing) }
         try c.encodeIfPresent(vector, forKey: .vector)
         try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(componentID, forKey: .componentID)
+        if !overrides.isEmpty { try c.encode(overrides, forKey: .overrides) }
     }
 }
 

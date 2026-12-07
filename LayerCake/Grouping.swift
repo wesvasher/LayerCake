@@ -89,25 +89,13 @@ indirect enum LayerNode: Identifiable, Hashable {
     func copied(offset: CGSize) -> LayerNode {
         switch self {
         case .shape(let layer):
-            .shape(Layer(
-                name: layer.name,
-                kind: layer.kind,
-                frame: layer.frame.offsetBy(dx: offset.width, dy: offset.height),
-                fill: layer.fill,
-                isHidden: layer.isHidden,
-                isLocked: layer.isLocked,
-                imageID: layer.imageID,
-                rotation: layer.rotation,
-                flipX: layer.flipX,
-                flipY: layer.flipY,
-                opacity: layer.opacity,
-                cornerRadii: layer.cornerRadii,
-                separateCorners: layer.separateCorners,
-                smoothCorners: layer.smoothCorners,
-                cornerSmoothing: layer.cornerSmoothing,
-                vector: layer.vector,
-                text: layer.text
-            ))
+            .shape({
+                var copy = layer
+                copy.id = UUID()
+                copy.groupID = nil
+                copy.frame = layer.frame.offsetBy(dx: offset.width, dy: offset.height)
+                return copy
+            }())
         case .group(let group, let children):
             .group(LayerGroup(name: group.name, isHidden: group.isHidden, isLocked: group.isLocked),
                    children: children.map { $0.copied(offset: offset) })

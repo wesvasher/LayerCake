@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -6,6 +7,8 @@ import SwiftUI
 /// a note of what LayerCake couldn't bring across exactly.
 struct FigmaImportResult {
     var pages: [Page]
+    /// The file's components, as frames for the Components canvas (not yet placed).
+    var components: [Artboard] = []
     var images: [UUID: ImageAsset]
     var report: FigmaImportReport
 }
@@ -18,6 +21,7 @@ struct FigmaImportReport: Equatable {
     var missingFonts: Set<String> = []
     var layerCount = 0
     var artboardCount = 0
+    var componentCount = 0
 
     mutating func note(_ what: String, _ count: Int = 1) {
         unsupported[what, default: 0] += count
@@ -32,8 +36,8 @@ struct FigmaImportReport: Equatable {
 
 /// Turns a decoded Figma file into LayerCake pages. Pages become canvases, top-level
 /// frames become artboards, frames inside them and Figma groups become groups,
-/// components are copied in place of each instance, and shapes, vectors, text and images
-/// become layers. What has no LayerCake equivalent yet is left out and counted.
+/// components go to the Components canvas with each instance linked to its component,
+/// and shapes, vectors, text and images become layers. What has no LayerCake equivalent yet is left out and counted.
 struct FigmaImporter {
     private typealias Fields = [String: KiwiValue]
 
@@ -53,6 +57,57 @@ struct FigmaImporter {
     private var images: [UUID: ImageAsset] = [:]
     private var report = FigmaImportReport()
     private let installedFamilies = Set(NSFontManager.shared.availableFontFamilies)
+
+    // Components and instances.
+
+    /// Mixed into every ID made from Figma's, so importing a file twice makes new layers.
+    private let salt = UUID().uuidString
+    /// LayerCake's ID for each Figma component, by the component's node ID.
+    private var componentIDs: [String: Artboard.ID] = [:]
+    /// The components, as they're built and then as their instances get their changes.
+    private var componentBoards: [Artboard.ID: Artboard] = [:]
+    /// Instances whose changes are worked out once every component is built.
+    private var pending: [PendingInstance] = []
+    /// The pages made so far, for finishing their instances.
+    private var builtPages: [Page] = []
+    /// While expanding an instance to compare with its component: each layer's override
+    /// path, and each instance inside it with the component it shows and where it sits.
+    private var expandedPaths: [UUID: String] = [:]
+    private var expandedInstances: [String: ExpandedInstance] = [:]
+    /// The instances waiting in each component, while their changes are worked out.
+    private var pendingByBoard: [Artboard.ID: [PendingInstance]] = [:]
+
+    /// An instance met inside the one being expanded: the component it shows, its box in
+    /// the expanded instance's points, the group standing for it, and its opacity with
+    /// everything above it.
+    private struct ExpandedInstance {
+        let componentID: Artboard.ID
+        let frame: CGRect
+        let groupID: LayerGroup.ID
+        let opacity: Double
+    }
+
+    private struct PendingInstance {
+        /// The artboard holding the instance: a component or a page's artboard.
+        let boardID: Artboard.ID
+        let layerID: Layer.ID
+        /// The instance node's fields.
+        let fields: Fields
+    }
+
+    /// How layers are being made: for a page, for a component, or by expanding an instance
+    /// to find what it changes in its component.
+    private enum EmitMode { case page, component, expand }
+
+    private struct EmitContext {
+        var mode: EmitMode
+        /// The Figma component whose layers these are, or "" on a page.
+        var symbol = ""
+        /// When expanding: the override path of the instance these layers are in, ending in "/".
+        var path = ""
+
+        static let page = EmitContext(mode: .page)
+    }
 
     /// Figma's own families for Apple's system font, drawn with the system font here.
     static let systemFamilies: Set<String> = [
@@ -86,15 +141,54 @@ struct FigmaImporter {
     }
 
     mutating func run() -> FigmaImportResult {
-        var pages: [Page] = []
+        // Every component in the file, library ones on Figma's internal page included.
+        let symbols = nodes.values.filter { $0.type == "SYMBOL" }.sorted { $0.id < $1.id }
+        for symbol in symbols { componentIDs[symbol.id] = stableID("component|" + symbol.id) }
+        for symbol in symbols { componentBoards[componentIDs[symbol.id]!] = importComponent(symbol) }
+        report.componentCount = symbols.count
+
         let documents = nodes.values.filter { $0.type == "DOCUMENT" }
         for document in documents {
             for page in children[document.id] ?? [] where page.type == "CANVAS" {
                 guard page.fields["internalOnly"]?.bool != true else { continue }
-                pages.append(importPage(page))
+                builtPages.append(importPage(page))
             }
         }
-        return FigmaImportResult(pages: pages, images: images, report: report)
+        finishInstances()
+        let components = componentBoards.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return FigmaImportResult(pages: builtPages, components: components, images: images, report: report)
+    }
+
+    /// An ID made from `text` and this import's salt, the same every time it's asked for.
+    private func stableID(_ text: String) -> UUID {
+        let digest = SHA256.hash(data: Data((salt + "|" + text).utf8))
+        var bytes = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    /// The ID for what node `key` makes (`suffix` tells apart a frame's group and
+    /// background). In a component it's the same each time, so instances can name the
+    /// component's layers; while expanding an instance it also records the layer's path.
+    private mutating func makeID(_ ctx: EmitContext, key: String, suffix: String = "") -> UUID {
+        switch ctx.mode {
+        case .page:
+            return UUID()
+        case .component:
+            return stableID(ctx.symbol + "|" + key + suffix)
+        case .expand:
+            let own = stableID(ctx.symbol + "|" + key + suffix).uuidString
+            let id = stableID("path|" + ctx.path + own)
+            expandedPaths[id] = ctx.path + own
+            return id
+        }
+    }
+
+    /// The component an instance shows, swapped or not.
+    private static func symbolID(of f: Fields) -> String? {
+        guid(f["overriddenSymbolID"]) ?? guid(f["symbolData"]?["symbolID"])
     }
 
     // MARK: - Pages and artboards
@@ -104,12 +198,13 @@ struct FigmaImporter {
         var canvas = Artboard(name: Artboard.canvasName, size: CGSize(width: 1, height: 1),
                               background: .clear, layers: [], isCanvas: true)
         for child in children[page.id] ?? [] {
-            if Self.isArtboard(child) {
+            // A component's frame lives on the Components canvas; here it's an instance of it.
+            if Self.isArtboard(child), !(child.type == "SYMBOL" && componentIDs[child.id] != nil) {
                 frames.append(importArtboard(child))
             } else {
                 var scope = OverrideScope()
                 emit(child.fields, id: child.id, key: child.key, parent: .identity, group: nil,
-                     opacity: 1, into: &canvas, scope: &scope, prefix: [], depth: 0)
+                     opacity: 1, into: &canvas, scope: &scope, prefix: [], depth: 0, ctx: .page)
             }
         }
         report.artboardCount += frames.count
@@ -132,20 +227,32 @@ struct FigmaImporter {
         }
     }
 
-    private mutating func importArtboard(_ node: Node) -> Artboard {
+    private mutating func importArtboard(_ node: Node, ctx: EmitContext = .page, id: Artboard.ID? = nil,
+                                         name: String? = nil) -> Artboard {
         let f = node.fields
         let size = Self.size(f)
         let t = Self.transform(f["transform"])
         if abs(t.b) > 0.001 || abs(t.c) > 0.001 { report.note("Turned frames (shown upright)") }
-        var board = Artboard(name: f["name"]?.string ?? "Frame", origin: CGPoint(x: t.tx, y: t.ty),
+        var board = Artboard(id: id ?? UUID(), name: name ?? f["name"]?.string ?? "Frame", origin: CGPoint(x: t.tx, y: t.ty),
                              size: CGSize(width: max(size.width, 1), height: max(size.height, 1)),
                              background: .clear, layers: [])
+        // An instance at the top of a page: an artboard holding one instance, filling it.
+        if node.type == "INSTANCE", ctx.mode == .page, let symbol = Self.symbolID(of: f), let componentID = componentIDs[symbol] {
+            var layer = Layer(name: board.name, kind: .instance, frame: CGRect(origin: .zero, size: board.size), fill: .clear)
+            layer.componentID = componentID
+            layer.opacity = min(max(f["opacity"]?.double ?? 1, 0), 1)
+            board.layers.append(layer)
+            pending.append(PendingInstance(boardID: board.id, layerID: layer.id, fields: f))
+            report.layerCount += 1
+            return board
+        }
         // A solid fill is the artboard's color; an image fill becomes a picture at the bottom.
         let paints = Self.visiblePaints(f["fillPaints"])
         if let top = paints.last {
             if top["type"]?.string == "IMAGE" {
                 if var layer = imageLayer(top, name: board.name, frame: CGRect(origin: .zero, size: board.size)) {
                     layer.cornerRadii = Self.cornerRadii(f)
+                    layer.id = makeID(ctx, key: node.key, suffix: "|bg")
                     board.layers.append(layer)
                 }
             } else {
@@ -165,12 +272,187 @@ struct FigmaImporter {
             kids = children[node.id] ?? []
         }
         let opacity = f["opacity"]?.double ?? 1
+        var inner = ctx
+        if node.type == "INSTANCE", let symbol = Self.symbolID(of: f) { inner.symbol = symbol }
         for child in kids {
             let childFields = scope.resolve(child.fields, path: [child.key])
             emit(childFields, id: child.id, key: child.key, parent: .identity, group: nil,
-                 opacity: opacity, into: &board, scope: &scope, prefix: [], depth: 0)
+                 opacity: opacity, into: &board, scope: &scope, prefix: [], depth: 0, ctx: inner)
         }
         return board
+    }
+
+    /// A Figma component as a frame for the Components canvas. Its layers get IDs made
+    /// from Figma's, so instances can say which of them they change.
+    private mutating func importComponent(_ symbol: Node) -> Artboard {
+        var name = symbol.fields["name"]?.string ?? "Component"
+        // A variant is named after its component set too, as Figma's assets panel shows it.
+        if let parent = Self.guid(symbol.fields["parentIndex"]?["guid"]).flatMap({ nodes[$0] }),
+           parent.fields["isStateGroup"]?.bool == true, let setName = parent.fields["name"]?.string {
+            name = setName + " / " + name
+        }
+        return importArtboard(symbol, ctx: EmitContext(mode: .component, symbol: symbol.id),
+                              id: componentIDs[symbol.id], name: name)
+    }
+
+    // MARK: - Instances' changes
+
+    /// Works out what each instance changes in its component. Instances inside components
+    /// go first, each component after the ones it uses, since an instance's starting point
+    /// is its component as those changes leave it.
+    private mutating func finishInstances() {
+        pendingByBoard = Dictionary(grouping: pending.filter { componentBoards[$0.boardID] != nil }, by: \.boardID)
+        var done = Set<Artboard.ID>()
+        var visiting = Set<Artboard.ID>()
+        for id in componentBoards.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            finishComponent(id, done: &done, visiting: &visiting)
+        }
+        for item in pending where componentBoards[item.boardID] == nil {
+            finish(item)
+        }
+        pending = []
+        pendingByBoard = [:]
+        expandedPaths = [:]
+        expandedInstances = [:]
+    }
+
+    private mutating func finishComponent(_ id: Artboard.ID, done: inout Set<Artboard.ID>,
+                                          visiting: inout Set<Artboard.ID>) {
+        guard !done.contains(id), !visiting.contains(id) else { return }
+        visiting.insert(id)
+        let items = pendingByBoard[id] ?? []
+        for item in items {
+            if let used = Self.symbolID(of: item.fields).flatMap({ componentIDs[$0] }) {
+                finishComponent(used, done: &done, visiting: &visiting)
+            }
+        }
+        for item in items { finish(item) }
+        visiting.remove(id)
+        done.insert(id)
+    }
+
+    /// Lays the instance out as Figma does, overrides and all, and compares that with its
+    /// component stretched to its size: whatever differs becomes the instance's overrides.
+    private mutating func finish(_ item: PendingInstance) {
+        guard let symbol = Self.symbolID(of: item.fields), var instance = layer(item.layerID, in: item.boardID) else {
+            return
+        }
+        let library = ComponentLibrary(boards: componentBoards)
+
+        // The instance as Figma shows it, every layer named by its override path.
+        expandedPaths = [:]
+        expandedInstances = [:]
+        let savedReport = report
+        var expanded = Artboard(name: "", size: instance.frame.size, background: .clear, layers: [])
+        var scope = OverrideScope()
+        scope.add(item.fields, prefix: [])
+        scope.properties = componentProperties(of: item.fields)
+        let ctx = EmitContext(mode: .expand, symbol: symbol, path: "")
+        for child in symbolChildren(of: item.fields, scope: scope, prefix: []) {
+            let childFields = scope.resolve(child.fields, path: [child.key])
+            emit(childFields, id: child.id, key: child.key, parent: .identity, group: nil, opacity: 1,
+                 into: &expanded, scope: &scope, prefix: [], depth: 0, ctx: ctx)
+        }
+        report = savedReport
+
+        let groups = Dictionary(expanded.groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func hiddenByGroup(_ id: LayerGroup.ID?) -> Bool {
+            var id = id
+            var steps = 0
+            while let current = id, let group = groups[current], steps < 200 {
+                if group.isHidden { return true }
+                id = group.parentID
+                steps += 1
+            }
+            return false
+        }
+        func parent(of path: String) -> String? {
+            path.range(of: "/", options: .backwards).map { String(path[..<$0.lowerBound]) }
+        }
+        func close(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) < 0.01 && abs(a.minY - b.minY) < 0.01
+                && abs(a.width - b.width) < 0.01 && abs(a.height - b.height) < 0.01
+        }
+        func base(_ instance: Layer) -> [String: Layer] {
+            Dictionary(library.flattened(instance).map { ($0.path, $0.layer) }, uniquingKeysWith: { first, _ in first })
+        }
+        let expandedInstances = expandedInstances
+        let expandedPaths = expandedPaths
+
+        // Instances inside first, outer before inner: a swapped component brings its own
+        // layers, which the rest is compared with.
+        var current = base(instance)
+        var stale = false
+        let nested = expandedInstances.sorted {
+            let a = $0.key.split(separator: "/").count, b = $1.key.split(separator: "/").count
+            return a != b ? a < b : $0.key < $1.key
+        }
+        for (path, info) in nested {
+            if stale {
+                current = base(instance)
+                stale = false
+            }
+            guard let old = current[path] else { continue }
+            let up = parent(of: path)
+            let origin = up.flatMap { current[$0]?.frame.origin } ?? .zero
+            let above = up.flatMap { expandedInstances[$0]?.opacity } ?? 1
+            var change = instance.overrides[path] ?? LayerOverride()
+            if info.componentID != old.componentID { change.componentID = info.componentID }
+            let hidden = hiddenByGroup(info.groupID)
+            if hidden != old.isHidden { change.isHidden = hidden }
+            if !close(info.frame, old.frame) { change.frame = info.frame.offsetBy(dx: -origin.x, dy: -origin.y) }
+            if above > 0, abs(info.opacity / above - old.opacity) > 0.001 { change.opacity = info.opacity / above }
+            if !change.isEmpty, change != instance.overrides[path] {
+                instance.overrides[path] = change
+                stale = true
+            }
+        }
+        if stale { current = base(instance) }
+
+        // Then every shape, picture and text.
+        let environment = EnvironmentValues()
+        for layer in expanded.layers {
+            guard let path = expandedPaths[layer.id], let old = current[path] else { continue }
+            let up = parent(of: path)
+            let origin = up.flatMap { current[$0]?.frame.origin } ?? .zero
+            let above = up.flatMap { expandedInstances[$0]?.opacity } ?? 1
+            var change = instance.overrides[path] ?? LayerOverride()
+            let hidden = layer.isHidden || hiddenByGroup(layer.groupID)
+            if hidden != old.isHidden { change.isHidden = hidden }
+            if !close(layer.frame, old.frame) { change.frame = layer.frame.offsetBy(dx: -origin.x, dy: -origin.y) }
+            let fill = layer.fill.resolve(in: environment)
+            if fill != old.fill.resolve(in: environment) { change.fill = fill }
+            if layer.text != old.text { change.text = layer.text }
+            if layer.imageID != old.imageID { change.imageID = layer.imageID }
+            if layer.vector != old.vector { change.vector = layer.vector }
+            if above > 0, abs(layer.opacity / above - old.opacity) > 0.001 { change.opacity = layer.opacity / above }
+            if !change.isEmpty { instance.overrides[path] = change }
+        }
+        store(instance, in: item.boardID)
+    }
+
+    /// A layer of a component or of one of the pages made so far.
+    private func layer(_ id: Layer.ID, in boardID: Artboard.ID) -> Layer? {
+        if let board = componentBoards[boardID] { return board.layers.first { $0.id == id } }
+        for page in builtPages {
+            if let board = page.artboards.first(where: { $0.id == boardID }) {
+                return board.layers.first { $0.id == id }
+            }
+        }
+        return nil
+    }
+
+    private mutating func store(_ layer: Layer, in boardID: Artboard.ID) {
+        if let i = componentBoards[boardID]?.layers.firstIndex(where: { $0.id == layer.id }) {
+            componentBoards[boardID]?.layers[i] = layer
+            return
+        }
+        for p in builtPages.indices {
+            guard let a = builtPages[p].artboards.firstIndex(where: { $0.id == boardID }),
+                  let i = builtPages[p].artboards[a].layers.firstIndex(where: { $0.id == layer.id }) else { continue }
+            builtPages[p].artboards[a].layers[i] = layer
+            return
+        }
     }
 
     // MARK: - Layers
@@ -180,7 +462,7 @@ struct FigmaImporter {
     /// groups' opacity multiplies it by.
     private mutating func emit(_ f: Fields, id: String, key: String, parent: CGAffineTransform,
                                group: LayerGroup.ID?, opacity: Double, into board: inout Artboard,
-                               scope: inout OverrideScope, prefix: [String], depth: Int) {
+                               scope: inout OverrideScope, prefix: [String], depth: Int, ctx: EmitContext) {
         guard depth < 64 else { return }
         let type = f["type"]?.string ?? ""
         let toBoard = Self.transform(f["transform"]).concatenating(parent)
@@ -195,27 +477,56 @@ struct FigmaImporter {
             report.note("Blend modes")
         }
 
+        // On a page or in a component, an instance stays linked to its component (and a
+        // component placed somewhere is an instance of itself). Its changes are worked out
+        // once every component is built.
+        if type == "INSTANCE" || type == "SYMBOL", ctx.mode != .expand,
+           let symbol = type == "SYMBOL" ? id : Self.symbolID(of: f), let componentID = componentIDs[symbol] {
+            var layer = shapeLayer(.instance, f, name: name, transform: toBoard, size: size, opacity: layerOpacity)
+            layer.fill = .clear
+            layer.componentID = componentID
+            add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
+            if type == "INSTANCE", let added = board.layers.last {
+                pending.append(PendingInstance(boardID: board.id, layerID: added.id, fields: f))
+            }
+            return
+        }
+
         switch type {
         case "FRAME", "GROUP", "SYMBOL", "INSTANCE", "SECTION":
-            let groupRecord = LayerGroup(name: name, parentID: group, isHidden: isHidden, isLocked: isLocked)
+            let groupRecord = LayerGroup(id: makeID(ctx, key: key, suffix: "|group"), name: name, parentID: group,
+                                         isHidden: isHidden, isLocked: isLocked)
             let start = board.layers.count
             board.groups.append(groupRecord)
             // The frame's own fill, as a rectangle or picture at the bottom of the group.
             if let background = backgroundLayer(f, name: name, transform: toBoard, size: size, opacity: layerOpacity) {
                 var layer = background
                 layer.groupID = groupRecord.id
+                layer.id = makeID(ctx, key: key, suffix: "|bg")
                 board.layers.append(layer)
             }
             noteStrokes(f, type: type)
             noteEffects(f)
             var innerScope = scope
             var innerPrefix = prefix
+            var innerCtx = ctx
             let kids: [Node]
             if type == "INSTANCE" {
                 innerPrefix = prefix + [key]
                 innerScope.add(f, prefix: innerPrefix)
                 innerScope.properties = componentProperties(of: f)
                 kids = symbolChildren(of: f, scope: innerScope, prefix: innerPrefix)
+                // Expanding: an instance inside the one being compared. Note what it shows
+                // and where, and name what's inside it by its path.
+                if ctx.mode == .expand, let symbol = Self.symbolID(of: f) {
+                    let own = stableID(ctx.symbol + "|" + key).uuidString
+                    if let componentID = componentIDs[symbol] {
+                        expandedInstances[ctx.path + own] = ExpandedInstance(
+                            componentID: componentID, frame: Self.place(toBoard, size: size).frame,
+                            groupID: groupRecord.id, opacity: layerOpacity)
+                    }
+                    innerCtx = EmitContext(mode: .expand, symbol: symbol, path: ctx.path + own + "/")
+                }
             } else {
                 kids = children[id] ?? []
             }
@@ -224,7 +535,8 @@ struct FigmaImporter {
             for child in kids {
                 let childFields = innerScope.resolve(child.fields, path: innerPrefix + [child.key])
                 emit(childFields, id: child.id, key: child.key, parent: toBoard, group: groupRecord.id,
-                     opacity: layerOpacity, into: &board, scope: &innerScope, prefix: innerPrefix, depth: depth + 1)
+                     opacity: layerOpacity, into: &board, scope: &innerScope, prefix: innerPrefix, depth: depth + 1,
+                     ctx: innerCtx)
             }
             // An empty group would only clutter the Layers panel.
             let hasMembers = board.layers[start...].contains { $0.groupID == groupRecord.id }
@@ -236,7 +548,7 @@ struct FigmaImporter {
         case "ROUNDED_RECTANGLE", "RECTANGLE":
             if let layer = backgroundLayer(f, name: name, transform: toBoard, size: size, opacity: layerOpacity,
                                            keepEmpty: true) {
-                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board)
+                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
             }
             noteStrokes(f, type: type)
             noteEffects(f)
@@ -248,10 +560,10 @@ struct FigmaImporter {
             if isFullCircle {
                 var layer = shapeLayer(.ellipse, f, name: name, transform: toBoard, size: size, opacity: layerOpacity)
                 layer.fill = topFill(f) ?? .clear
-                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board)
+                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
                 noteStrokes(f, type: type)
             } else if let layer = vectorLayer(f, name: name, transform: toBoard, size: size, opacity: layerOpacity) {
-                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board)
+                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
             }
             noteEffects(f)
 
@@ -262,18 +574,18 @@ struct FigmaImporter {
             var layer = shapeLayer(.line, f, name: name, transform: toBoard, size: CGSize(width: size.width, height: weight),
                                    opacity: layerOpacity, offsetY: -weight / 2)
             layer.fill = stroke ?? .black
-            add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board)
+            add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
             noteEffects(f)
 
         case "VECTOR", "STAR", "REGULAR_POLYGON", "BOOLEAN_OPERATION", "BRUSH", "POLYGON":
             if let layer = vectorLayer(f, name: name, transform: toBoard, size: size, opacity: layerOpacity) {
-                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board)
+                add(layer, f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
             }
             noteEffects(f)
 
         case "TEXT":
             add(textLayer(f, name: name, transform: toBoard, size: size, opacity: layerOpacity),
-                f, group: group, hidden: isHidden, locked: isLocked, to: &board)
+                f, group: group, hidden: isHidden, locked: isLocked, to: &board, ctx: ctx, key: key)
             noteEffects(f)
 
         default:
@@ -283,8 +595,9 @@ struct FigmaImporter {
 
     /// Adds a layer, hiding it when Figma hides it or uses it as a mask.
     private mutating func add(_ layer: Layer, _ f: Fields, group: LayerGroup.ID?, hidden: Bool, locked: Bool,
-                              to board: inout Artboard) {
+                              to board: inout Artboard, ctx: EmitContext, key: String) {
         var layer = layer
+        layer.id = makeID(ctx, key: key)
         layer.groupID = group
         layer.isHidden = hidden || f["mask"]?.bool == true
         layer.isLocked = locked
@@ -749,6 +1062,10 @@ struct FigmaImportSummary: Equatable {
 
     var message: String {
         var parts = ["\(report.artboardCount) artboards and \(report.layerCount) layers."]
+        if report.componentCount > 0 {
+            parts[0] += " \(report.componentCount) \(report.componentCount == 1 ? "component" : "components") "
+                + "added to the Components canvas."
+        }
         if !report.unsupported.isEmpty {
             parts.append("Not imported exactly, as LayerCake can't do these yet:\n" + report.lines.joined(separator: "\n"))
         }

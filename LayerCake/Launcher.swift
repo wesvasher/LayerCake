@@ -255,7 +255,8 @@ enum DocumentPreview {
         let images = Dictionary(uniqueKeysWithValues: (file.images ?? [:]).compactMap { key, asset in
             UUID(uuidString: key).map { ($0, asset) }
         })
-        let renderer = ImageRenderer(content: PagePreview(page: page, images: images, size: size))
+        let renderer = ImageRenderer(content: PagePreview(page: page, images: images, size: size)
+            .environment(\.componentLibrary, ComponentLibrary(pages: file.pages)))
         renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
         guard let image = renderer.nsImage else { return nil }
         cache[url] = (modified, image)

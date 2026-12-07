@@ -280,11 +280,12 @@ struct CanvasNavigator: View {
 struct ArtboardPreview: View {
     let artboard: Artboard
     let images: [UUID: ImageAsset]
+    @Environment(\.componentLibrary) private var library
 
     var body: some View {
         // One picture per artboard, redrawn only when the artboard changes, so moving
         // around the canvas doesn't redraw every layer on the page.
-        FlatArtboardView(artboard: artboard, images: images)
+        FlatArtboardView(artboard: artboard, images: images, library: library)
             .equatable()
             .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
     }
