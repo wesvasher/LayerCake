@@ -325,6 +325,10 @@ final class DesignDocument {
         }
     }
 
+    /// Where the component browser will put the instance it inserts, while it's open:
+    /// a point in canvas points on the current page.
+    var componentInsertSpot: ComponentInsertSpot?
+
     /// The canvas, artboard, group or layer whose name is being typed in a panel, if any.
     var renamingID: UUID?
 

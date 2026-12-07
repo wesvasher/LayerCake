@@ -3104,3 +3104,34 @@ struct LookupSpeedTests {
         #expect(document.layer(withID: filler[19_999].id) != nil)
     }
 }
+
+@MainActor
+struct InsertComponentTests {
+    @Test func insertsIntoTheFrameUnderThePointOrLooseOnTheCanvas() throws {
+        let (document, component, _) = try ComponentTests().documentWithComponent()
+        let size = try #require(document.componentLibrary.boards[component]).size
+        let frame = document.frames[0]
+        let inside = CGPoint(x: frame.canvasFrame.midX, y: frame.canvasFrame.midY)
+        let id = try #require(document.insertInstance(of: component, at: inside, undoManager: nil))
+        let placed = try #require(frame.id == document.locate(layer: id).map { document.pages[$0.page].artboards[$0.artboard].id } ? document.layer(withID: id) : nil)
+        #expect(abs(placed.frame.midX - frame.size.width / 2) <= 1)
+        #expect(placed.frame.size == size)
+        #expect(document.selectedLayerID == id)
+
+        let outside = CGPoint(x: frame.canvasFrame.maxX + 500, y: frame.canvasFrame.minY)
+        let loose = try #require(document.insertInstance(of: component, at: outside, undoManager: nil))
+        let (p, a, _) = try #require(document.locate(layer: loose))
+        #expect(document.pages[p].artboards[a].isCanvas)
+        #expect(abs((document.layer(withID: loose)?.frame.midX ?? 0) - outside.x) <= 1)
+    }
+
+    @Test func browserSectionsFollowFolderNamesAndSearch() {
+        let boards = ["Buttons / Primary", "Buttons / Secondary", "Logo", "Cards / Big"].map {
+            Artboard(name: $0, size: CGSize(width: 10, height: 10), layers: [])
+        }
+        let sections = ComponentBrowser.sections(boards, matching: "")
+        #expect(sections.map(\.title) == ["", "Buttons", "Cards"])
+        #expect(sections[1].components.compactMap { sections[1].names[$0.id] } == ["Primary", "Secondary"])
+        #expect(ComponentBrowser.sections(boards, matching: "prim").map(\.title) == ["Buttons"])
+    }
+}

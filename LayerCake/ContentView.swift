@@ -122,6 +122,10 @@ struct DocumentWindow: View {
         })
         // File → Import… (⇧⌘I): images and SVGs, placed in the middle of the canvas.
         .focusedSceneValue(\.importFiles, ImportAction(perform: importFiles))
+        // Insert Component…, from the canvas's or an artboard's right-click menu.
+        .sheet(item: Binding(get: { document.componentInsertSpot }, set: { document.componentInsertSpot = $0 })) { spot in
+            ComponentBrowser(document: document, spot: spot)
+        }
         .background { KeyDownReader(handler: handleKey) }
         .overlay {
             if let name = importingFigma {
@@ -336,6 +340,9 @@ struct CanvasView: View {
     @State private var hoveredArtboardID: Artboard.ID?
     /// The frame the pointer is over, which is drawn as live layers ready for clicks.
     @State private var pointerArtboardID: Artboard.ID?
+    /// Where the pointer last was over the canvas, for placing what the right-click menu
+    /// inserts. Not watched by the view, so moving the pointer redraws nothing.
+    @State private var pointerSpot = PointerSpot()
     /// The artboard as it was when the current corner-handle drag began.
     @State private var frameResizeOrigin: Artboard?
     /// The artboard as it was when the current label drag began.
@@ -418,8 +425,16 @@ struct CanvasView: View {
                 if case .active(let location) = phase {
                     let point = viewport.canvasPoint(for: location)
                     over = document.frames.last { $0.canvasFrame.contains(point) }?.id
+                    pointerSpot.point = point
                 }
                 if over != pointerArtboardID { pointerArtboardID = over }
+            }
+            // Right-clicking the canvas or an artboard (not a shape, which has its own menu).
+            .contextMenu {
+                Button("Insert Component…", systemImage: Layer.Kind.componentSymbol) {
+                    document.componentInsertSpot = ComponentInsertSpot(point: pointerSpot.point ?? camera.visibleMiddle)
+                }
+                .disabled(document.componentsByName.isEmpty)
             }
             // With the frame tool, dragging anywhere draws a new frame, even over other frames.
             .overlay {
@@ -1997,4 +2012,10 @@ struct ArrowShape: Shape {
         path.closeSubpath()
         return path
     }
+}
+
+/// The pointer's last place over the canvas, in canvas points. A plain object, so
+/// updating it as the pointer moves doesn't redraw the canvas.
+final class PointerSpot {
+    var point: CGPoint?
 }

@@ -289,6 +289,36 @@ extension DesignDocument {
         return added
     }
 
+    /// Adds an instance centred on `point`, in canvas points on the current page: inside
+    /// the topmost frame there, or loose on the canvas when there's no frame or the
+    /// component would end up inside itself. Selects it.
+    @discardableResult
+    func insertInstance(of componentID: Artboard.ID, at point: CGPoint, undoManager: UndoManager?) -> Layer.ID? {
+        let library = componentLibrary
+        guard let component = library.boards[componentID] else { return nil }
+        let frame = artboards.indices.last { index in
+            let board = artboards[index]
+            return !board.isCanvas && board.canvasFrame.contains(point) && !library.component(componentID, uses: board.id)
+        }
+        var added: Layer.ID?
+        changeStructure(actionName: "Insert Component", undoManager: undoManager) {
+            let a = frame ?? canvasBoardIndex()
+            let origin = frame == nil ? .zero : artboards[a].origin
+            var layer = Layer(
+                name: component.name, kind: .instance,
+                frame: CGRect(x: (point.x - origin.x - component.size.width / 2).rounded(),
+                              y: (point.y - origin.y - component.size.height / 2).rounded(),
+                              width: component.size.width, height: component.size.height),
+                fill: .clear
+            )
+            layer.componentID = componentID
+            artboards[a].layers.append(layer)
+            selectedLayerID = layer.id
+            added = layer.id
+        }
+        return added
+    }
+
     /// Replaces an instance with a group of what it shows, overrides and all, no longer
     /// linked to the component. Instances inside stay instances. Returns the group's ID.
     @discardableResult

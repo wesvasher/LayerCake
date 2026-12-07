@@ -133,6 +133,11 @@ private struct FramesSection: View {
                     .tag(artboard.id)
                     .contextMenu {
                         Button("Rename") { document.renamingID = artboard.id }
+                        Button("Insert Component…") {
+                            let frame = artboard.canvasFrame
+                            document.componentInsertSpot = ComponentInsertSpot(point: CGPoint(x: frame.midX, y: frame.midY))
+                        }
+                        .disabled(document.componentsByName.isEmpty)
                     }
                 }
             }
