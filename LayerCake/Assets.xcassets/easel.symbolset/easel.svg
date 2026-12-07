@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<!--LayerCake's canvas symbol: an easel, drawn as an outline. Only the Regular-M glyph is drawn.-->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="3300" height="2200">
+ <g id="Notes">
+  <text id="template-version" x="2900" y="1933" style="font-size:13px">Template v.3.0</text>
+ </g>
+ <g id="Guides" stroke="#27AAE1" stroke-width="0.5">
+  <path id="Capline-S" d="M263 625.541L3036 625.541"/>
+  <path id="Baseline-S" d="M263 696L3036 696"/>
+  <path id="Capline-M" d="M263 1055.54L3036 1055.54"/>
+  <path id="Baseline-M" d="M263 1126L3036 1126"/>
+  <path id="Capline-L" d="M263 1485.54L3036 1485.54"/>
+  <path id="Baseline-L" d="M263 1556L3036 1556"/>
+  <path id="left-margin-Regular-M" d="M1391.06 1030.79L1391.06 1150.12"/>
+  <path id="right-margin-Regular-M" d="M1472.06 1030.79L1472.06 1150.12"/>
+ </g>
+ <g id="Symbols">
+  <g id="Regular-M">
+   <path d="M1398.26 1059.27H1464.86A7.20 7.20 0 0 1 1472.06 1066.47V1106.07A7.20 7.20 0 0 1 1464.86 1113.27H1398.26A7.20 7.20 0 0 1 1391.06 1106.07V1066.47A7.20 7.20 0 0 1 1398.26 1059.27ZM1400.51 1066.02A2.70 2.70 0 0 0 1397.81 1068.72V1103.82A2.70 2.70 0 0 0 1400.51 1106.52H1462.61A2.70 2.70 0 0 0 1465.31 1103.82V1068.72A2.70 2.70 0 0 0 1462.61 1066.02Z"/>
+   <path d="M1435.16 1046.67L1435.16 1061.52A3.60 3.60 0 0 1 1427.96 1061.52L1427.96 1046.67A3.60 3.60 0 0 1 1435.16 1046.67Z"/>
+   <path d="M1435.16 1111.47L1435.16 1133.97A3.60 3.60 0 0 1 1427.96 1133.97L1427.96 1111.47A3.60 3.60 0 0 1 1435.16 1111.47Z"/>
+   <path d="M1419.51 1113.02L1409.61 1133.72A3.60 3.60 0 0 1 1403.11 1130.62L1413.01 1109.92A3.60 3.60 0 0 1 1419.51 1113.02Z"/>
+   <path d="M1450.11 1109.92L1460.01 1130.62A3.60 3.60 0 0 1 1453.51 1133.72L1443.61 1113.02A3.60 3.60 0 0 1 1450.11 1109.92Z"/>
+ </g>
+ </g>
+</svg>
