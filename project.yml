@@ -1,0 +1,69 @@
+name: LayerCake
+options:
+  bundleIdPrefix: com.wesvasher
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.3.1"
+    CURRENT_PROJECT_VERSION: "4"
+packages:
+  # Figma files compress their document with zstd, which macOS doesn't provide.
+  zstd:
+    url: https://github.com/facebook/zstd
+    exactVersion: 1.5.7
+targets:
+  LayerCake:
+    type: application
+    platform: macOS
+    sources: [LayerCake]
+    dependencies:
+      - package: zstd
+        product: libzstd
+    info:
+      path: LayerCake/Info.plist
+      properties:
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: LayerCake Design
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.wesvasher.layercake]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.wesvasher.layercake
+            UTTypeDescription: LayerCake Design
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [layercake]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wesvasher.LayerCake
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: LayerCake
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.graphics-design
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_USER_SELECTED_FILES: readwrite
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+  LayerCakeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [LayerCakeTests]
+    dependencies:
+      - target: LayerCake
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.wesvasher.LayerCakeTests
+schemes:
+  LayerCake:
+    build:
+      targets:
+        LayerCake: all
+        LayerCakeTests: [test]
+    test:
+      targets: [LayerCakeTests]
