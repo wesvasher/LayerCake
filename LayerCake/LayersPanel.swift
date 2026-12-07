@@ -146,11 +146,12 @@ struct LayersPanel: View {
         let last = min(max(Int(((scroll + listHeight) / h).rounded(.up)) + 1, first), rows.count)
         // A plain stack moved by hand rather than a ScrollView: inside a ScrollView,
         // rows here got no clicks or hover from the real pointer.
-        return ZStack(alignment: .topLeading) {
-            // Clicking below the rows clears the selection.
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { document.selectedItemIDs = [] }
+        // Clicking below the rows clears the selection. The rows sit in an overlay so
+        // however many there are, they never make the panel taller than the window.
+        return Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { document.selectedItemIDs = [] }
+            .overlay(alignment: .topLeading) {
             VStack(spacing: 0) {
                 Color.clear.frame(height: CGFloat(first) * h)
                 ForEach(rows[first..<last]) { row in
@@ -193,7 +194,7 @@ struct LayersPanel: View {
             }
             .padding(.vertical, Self.listPadding)
             .offset(y: -scroll)
-        }
+            }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }

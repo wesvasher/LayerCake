@@ -490,10 +490,14 @@ struct CanvasView: View {
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
-                .padding(FloatingPanel.inset)
+                // Measured before it's stretched below, so a collapsed panel is just its title bar.
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
-                    layersPanelFrame = $0.insetBy(dx: FloatingPanel.inset, dy: FloatingPanel.inset)
+                    layersPanelFrame = $0
                 }
+                // The window's height: Layers takes what the navigator leaves, and its list
+                // scrolls, so the navigator always stays at the bottom.
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(FloatingPanel.inset)
             }
             .overlay(alignment: .topTrailing) {
                 DesignPanel(document: document, isCollapsed: $designCollapsed)
