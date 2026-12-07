@@ -116,13 +116,13 @@ struct LayersPanel: View {
                 Divider()
                 // With nothing loose yet there's no canvas board, so it goes by nil, which
                 // is what the focus is with nothing selected.
-                Label(document.currentPage.name, systemImage: Self.canvasSymbol)
+                Label(document.currentPage.name, image: Self.canvasSymbol)
                     .tag(document.canvasBoard?.id)
             }
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            FrameMenuLabel(name: frameName, symbol: isCanvas ? Self.canvasSymbol : Self.frameSymbol)
+            FrameMenuLabel(name: frameName, icon: isCanvas ? Image(Self.canvasSymbol) : Image(systemName: Self.frameSymbol))
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -133,8 +133,14 @@ struct LayersPanel: View {
 
     /// The symbol for a frame, like Figma's.
     static let frameSymbol = "number"
-    /// The symbol for the canvas's loose shapes.
-    static let canvasSymbol = "square.dashed"
+    /// The symbol for a canvas and its loose shapes: an easel, one of the app's own symbols.
+    static let canvasSymbol = "easel"
+    /// The easel as an image the sidebar's list shows; looked up by name there, it shows nothing.
+    static var canvasIcon: Image {
+        let image = NSImage(named: canvasSymbol)?
+            .withSymbolConfiguration(.init(textStyle: .body, scale: .large))
+        return Image(nsImage: image ?? NSImage())
+    }
 
     private func layerList(_ artboard: Artboard?) -> some View {
         let rows = artboard.map { LayerRowItem.rows(for: $0.tree, expanded: expandedGroups) } ?? []
@@ -565,12 +571,12 @@ struct LayerRow: View {
 /// on a light background that darkens under the pointer, so it reads as clickable.
 private struct FrameMenuLabel: View {
     let name: String
-    var symbol = LayersPanel.frameSymbol
+    var icon = Image(systemName: LayersPanel.frameSymbol)
     @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol)
+            icon
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
             Text(name)

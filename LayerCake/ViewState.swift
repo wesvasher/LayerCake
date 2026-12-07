@@ -7,7 +7,7 @@ import Foundation
 /// Changing the layout by hand also makes it the default for new files; the zoom and
 /// scroll position belong to each file alone.
 struct ViewState: Codable, Equatable, Sendable {
-    var sidebarWidth: CGFloat = 400
+    var sidebarWidth: CGFloat = 260
     /// The Pages list's height in the left sidebar, above Frames.
     var pagesHeight: CGFloat = 200
     var showSidebar = true

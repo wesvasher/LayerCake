@@ -40,6 +40,9 @@ struct DocumentWindow: View {
     @State private var figmaReport: FigmaImportSummary?
     /// The layout the window opened with, for the sidebar's starting width.
     @State private var initialLayout: ViewState
+    /// Whether the sidebar has been set to the file's width; until then the window is still
+    /// opening, and the widths it passes through aren't the file's.
+    @State private var sidebarWidthSet = false
 
     init(document: DesignDocument) {
         self.document = document
@@ -67,10 +70,11 @@ struct DocumentWindow: View {
             DocumentSidebar(document: document)
                 // Narrow enough to tuck away, wide enough that names still show.
                 .navigationSplitViewColumnWidth(min: 120, ideal: initialLayout.sidebarWidth, max: 2000)
+                .background(SidebarWidthSetter(width: initialLayout.sidebarWidth) { sidebarWidthSet = true })
                 // A width dragged by hand also becomes new files' width. Widths seen while
                 // hidden, or mid-animation as it hides, aren't saved.
                 .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
-                    guard width >= 120, sidebarVisibility != .detailOnly else { return }
+                    guard sidebarWidthSet, width >= 120, sidebarVisibility != .detailOnly else { return }
                     document.updateViewState(makeDefault: NSEvent.pressedMouseButtons != 0) { $0.sidebarWidth = width }
                 }
         } detail: {

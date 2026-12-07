@@ -101,7 +101,7 @@ private struct PagesSection: View {
                 document.endRenaming(page.id)
             }
         } icon: {
-            Image(systemName: LayersPanel.canvasSymbol)
+            LayersPanel.canvasIcon.foregroundStyle(.tint)
         }
         .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = page.id })
     }
