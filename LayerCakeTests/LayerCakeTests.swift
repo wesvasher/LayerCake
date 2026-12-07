@@ -3074,3 +3074,33 @@ struct RenameInPanelTests {
         #expect(document.renamingID == nil)
     }
 }
+
+@MainActor
+struct LookupSpeedTests {
+    /// A big canvas listed before the one being worked on, like a file with an old
+    /// archive canvas at the top: finding the selected shape doesn't wade through it.
+    @Test func lookupsOnTheCurrentCanvasSkipEarlierBigOnes() throws {
+        let document = DesignDocument()
+        let current = document.currentPageID
+        let target = try #require(document.artboards[0].layers.first?.id)
+        let filler = (0..<20_000).map { i in
+            Layer(name: "Old \(i)", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .gray)
+        }
+        let big = Page(name: "OLD", artboards: [Artboard(name: "Archive", size: CGSize(width: 100, height: 100), layers: filler)])
+        document.pages.insert(big, at: 0)
+        document.showPage(current)
+        document.selectedItemIDs = [target]
+
+        #expect(document.pageSearchOrder.first == document.currentPageIndex)
+        let start = Date()
+        for _ in 0..<2_000 {
+            _ = document.selectedLayerID
+            _ = document.focusedArtboardID
+        }
+        // Scanning 20,000 shapes each time would take seconds.
+        #expect(Date().timeIntervalSince(start) < 0.5)
+        #expect(document.selectedLayerID == target)
+        // Shapes on other canvases are still found.
+        #expect(document.layer(withID: filler[19_999].id) != nil)
+    }
+}

@@ -292,7 +292,8 @@ struct LayersPanel: View {
             }
             document.zoom(toItem: row.id)
         }
-        if let layer = document.layer(withID: row.id), layer.kind == .vector {
+        // Built for every row as the list redraws: the row already holds its shape.
+        if case .shape(let layer) = row.node, layer.kind == .vector {
             Button("Edit Points", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
                 document.beginEditingVector(row.id)
             }

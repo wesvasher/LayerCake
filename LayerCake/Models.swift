@@ -716,13 +716,10 @@ final class DesignDocument {
         locate(layer: id).map { pages[$0.page].artboards[$0.artboard].layers[$0.layer] }
     }
 
+    /// Found through the artboard holding the item, so asking about a shape (not a group)
+    /// on the current page doesn't search every other page before saying no.
     func group(withID id: LayerGroup.ID) -> LayerGroup? {
-        for page in pages {
-            for artboard in page.artboards {
-                if let group = artboard.group(withID: id) { return group }
-            }
-        }
-        return nil
+        locate(item: id).flatMap { pages[$0.page].artboards[$0.artboard].group(withID: id) }
     }
 
     // MARK: - Pages and artboards
@@ -1551,16 +1548,24 @@ final class DesignDocument {
 
     /// Where an artboard is, on any page.
     func locate(artboard id: Artboard.ID) -> (page: Int, artboard: Int)? {
-        for (p, page) in pages.enumerated() {
-            if let a = page.artboards.firstIndex(where: { $0.id == id }) { return (p, a) }
+        for p in pageSearchOrder {
+            if let a = pages[p].artboards.firstIndex(where: { $0.id == id }) { return (p, a) }
         }
         return nil
     }
 
+    /// The pages' indices, the current page first. What's looked up is nearly always on
+    /// the page being worked on, and the canvas looks things up many times a frame, so
+    /// it shouldn't wade through every layer of the pages listed before it.
+    var pageSearchOrder: [Int] {
+        let current = currentPageIndex
+        return [current] + pages.indices.filter { $0 != current }
+    }
+
     /// Where a shape or group is, on any page.
     func locate(item id: UUID) -> (page: Int, artboard: Int)? {
-        for (p, page) in pages.enumerated() {
-            if let a = page.artboards.firstIndex(where: { $0.contains(item: id) }) { return (p, a) }
+        for p in pageSearchOrder {
+            if let a = pages[p].artboards.firstIndex(where: { $0.contains(item: id) }) { return (p, a) }
         }
         return nil
     }
@@ -1574,8 +1579,8 @@ final class DesignDocument {
 
     /// Where a layer is, on any page.
     func locate(layer id: Layer.ID) -> (page: Int, artboard: Int, layer: Int)? {
-        for (p, page) in pages.enumerated() {
-            for (a, artboard) in page.artboards.enumerated() {
+        for p in pageSearchOrder {
+            for (a, artboard) in pages[p].artboards.enumerated() {
                 if let l = artboard.layers.firstIndex(where: { $0.id == id }) { return (p, a, l) }
             }
         }
