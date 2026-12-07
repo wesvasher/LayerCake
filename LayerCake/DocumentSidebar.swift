@@ -57,10 +57,6 @@ struct SidebarHeader: View {
 /// Every page in the document. Click one to show it on the canvas; + adds a page, ready
 /// to name. Double-click a page, or use its context menu, to rename it.
 private struct PagesSection: View {
-    /// The sidebar's icon color: a fixed color, so the sidebar doesn't tint the icons
-    /// the accent blue. White on the dark sidebar (black on a light one).
-    static let iconColor = Color(nsColor: .labelColor)
-
     let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
 
@@ -80,8 +76,7 @@ private struct PagesSection: View {
                             Text(page.name)
                         } icon: {
                             Image(systemName: Layer.Kind.componentSymbol)
-                                .imageScale(.medium)
-                                .foregroundStyle(Self.iconColor)
+                                .imageScale(.small)
                         }
                         .badge(page.frames.count)
                             .help("Your components. Select layers and choose Edit → Create Component (⌥⌘K) to add one.")
@@ -115,7 +110,7 @@ private struct PagesSection: View {
                 document.endRenaming(page.id)
             }
         } icon: {
-            LayersPanel.canvasIcon.foregroundStyle(Self.iconColor)
+            LayersPanel.canvasIcon
         }
         .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = page.id })
     }
@@ -141,8 +136,7 @@ private struct FramesSection: View {
                             document.endRenaming(artboard.id)
                         }
                     } icon: {
-                        Image(systemName: LayersPanel.frameSymbol)
-                            .foregroundStyle(PagesSection.iconColor)
+                        LayersPanel.frameIcon
                     }
                     .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = artboard.id })
                     .tag(artboard.id)
