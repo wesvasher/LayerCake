@@ -216,7 +216,7 @@ struct Artboard: Identifiable, Hashable {
     /// The box around everything showing in it, turned shapes included, in its own
     /// points; nil when nothing is showing. At least a point wide and high.
     var contentBounds: CGRect? {
-        let boxes = layers.filter { !isHidden($0.id) }.map(\.visualBounds)
+        let boxes = visibleLayers.map(\.visualBounds)
         guard let first = boxes.first else { return nil }
         let box = boxes.dropFirst().reduce(first) { $0.union($1) }
         return CGRect(x: box.minX, y: box.minY, width: max(box.width, 1), height: max(box.height, 1))

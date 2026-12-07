@@ -231,6 +231,57 @@ extension Artboard {
         return result
     }
 
+    /// The shapes that are hidden, by themselves or by a group they're in. Worked out for
+    /// every shape at once, which is much faster than asking `isHidden` of each.
+    var hiddenLayerIDs: Set<Layer.ID> { layerIDs(where: \.isHidden, group: \.isHidden) }
+
+    /// The shapes that are locked, by themselves or by a group they're in.
+    var lockedLayerIDs: Set<Layer.ID> { layerIDs(where: \.isLocked, group: \.isLocked) }
+
+    /// The shapes that are showing, bottom first.
+    var visibleLayers: [Layer] {
+        let hidden = hiddenLayerIDs
+        return hidden.isEmpty ? layers : layers.filter { !hidden.contains($0.id) }
+    }
+
+    /// The shapes with `flag` set on themselves or on a group they're in, in one pass over
+    /// the shapes and groups.
+    private func layerIDs(where flag: KeyPath<Layer, Bool>, group groupFlag: KeyPath<LayerGroup, Bool>) -> Set<Layer.ID> {
+        let byID = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var known: [LayerGroup.ID: Bool] = [:]
+        func isSet(_ id: LayerGroup.ID, depth: Int) -> Bool {
+            if let answer = known[id] { return answer }
+            guard let group = byID[id] else { return false }
+            // The depth limit guards against a group that's somehow its own ancestor.
+            let answer = group[keyPath: groupFlag] || (depth < 100 && group.parentID.map { isSet($0, depth: depth + 1) } == true)
+            known[id] = answer
+            return answer
+        }
+        var result: Set<Layer.ID> = []
+        for layer in layers where layer[keyPath: flag] || layer.groupID.map({ isSet($0, depth: 0) }) == true {
+            result.insert(layer.id)
+        }
+        return result
+    }
+
+    /// The topmost showing, unlocked shape at `point`, in the artboard's points, with
+    /// turned shapes tested in their turned box and thin ones given a little extra room.
+    func layer(at point: CGPoint) -> Layer? {
+        let hidden = hiddenLayerIDs
+        let locked = lockedLayerIDs
+        return layers.last { layer in
+            guard !hidden.contains(layer.id), !locked.contains(layer.id) else { return false }
+            let frame = layer.frame
+            var local = CGPoint(x: point.x - frame.midX, y: point.y - frame.midY)
+            if layer.rotation != 0 {
+                let angle = -layer.rotation * .pi / 180
+                local = CGPoint(x: local.x * cos(angle) - local.y * sin(angle), y: local.x * sin(angle) + local.y * cos(angle))
+            }
+            let slack: CGFloat = frame.height < 8 ? 4 : 0
+            return abs(local.x) <= frame.width / 2 + slack && abs(local.y) <= frame.height / 2 + slack
+        }
+    }
+
     /// Whether a shape or group is hidden, by itself or by a group it's in.
     func isHidden(_ item: UUID) -> Bool {
         flag(item, layer: \.isHidden, group: \.isHidden)

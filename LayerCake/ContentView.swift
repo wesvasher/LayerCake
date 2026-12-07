@@ -321,6 +321,8 @@ struct CanvasView: View {
     @State private var panStart: CGSize?
     /// The artboard whose label the pointer is over.
     @State private var hoveredArtboardID: Artboard.ID?
+    /// The frame the pointer is over, which is drawn as live layers ready for clicks.
+    @State private var pointerArtboardID: Artboard.ID?
     /// The artboard as it was when the current corner-handle drag began.
     @State private var frameResizeOrigin: Artboard?
     /// The artboard as it was when the current label drag began.
@@ -397,6 +399,15 @@ struct CanvasView: View {
             }
             .overlay(alignment: .topLeading) { frameLabels }
             .clipped()
+            // The frame under the pointer gets its live layers before a click can reach it.
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                var over: Artboard.ID?
+                if case .active(let location) = phase {
+                    let point = viewport.canvasPoint(for: location)
+                    over = document.frames.last { $0.canvasFrame.contains(point) }?.id
+                }
+                if over != pointerArtboardID { pointerArtboardID = over }
+            }
             // With the frame tool, dragging anywhere draws a new frame, even over other frames.
             .overlay {
                 if tool == .frame {
@@ -582,25 +593,71 @@ struct CanvasView: View {
 
     /// Every artboard at its own position on the canvas. Names are drawn separately, in `frameLabels`.
     private var artboards: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(document.artboards) { artboard in
-                artboardView(artboard)
+        let live = liveArtboardIDs
+        // Frames well off screen aren't drawn at all, unless something is going on in them.
+        let shown = viewport.visibleRect(in: canvasSize).insetBy(dx: -200 / viewport.zoom, dy: -200 / viewport.zoom)
+        return ZStack(alignment: .topLeading) {
+            ForEach(document.artboards.filter { $0.isCanvas || live.contains($0.id) || $0.canvasFrame.intersects(shown) }) { artboard in
+                artboardView(artboard, isLive: artboard.isCanvas || live.contains(artboard.id))
                     .offset(x: artboard.origin.x, y: artboard.origin.y)
                     .zIndex(shapeMove?.source == artboard.id ? 1 : 0)
             }
         }
     }
 
+    /// A click on a frame drawn flat: selects the shape under the pointer, as clicking its
+    /// live view would (⇧ adds it or takes it out), or else the frame itself.
+    private func clickFlat(_ artboard: Artboard, at point: CGPoint) {
+        guard let layer = artboard.layer(at: point) else {
+            document.selectedArtboardID = artboard.id
+            return
+        }
+        if NSEvent.modifierFlags.contains(.shift) {
+            var items = document.selectedItemIDs.filter(artboard.contains(item:))
+            if items.contains(layer.id) { items.remove(layer.id) } else { items.insert(layer.id) }
+            document.selectedItemIDs = items
+        } else {
+            document.selectedItemIDs = [layer.id]
+        }
+    }
+
+    /// The frames drawn as live layers, each its own view taking clicks and drags: the
+    /// one under the pointer and any being worked in. The rest are drawn as one flat
+    /// picture each, which keeps panning and zooming quick on pages with many layers.
+    private var liveArtboardIDs: Set<Artboard.ID> {
+        var ids: Set<Artboard.ID> = []
+        if let id = pointerArtboardID { ids.insert(id) }
+        // The selected frame, or the one holding the selected layers.
+        if let id = document.focusedArtboardID { ids.insert(id) }
+        if let id = shapeMove?.source { ids.insert(id) }
+        if let id = shapeMove?.target { ids.insert(id) }
+        for item in [document.editingTextID, document.editingVectorID].compactMap({ $0 }) {
+            if let board = document.artboard(containing: item) { ids.insert(board.id) }
+        }
+        return ids
+    }
+
     @ViewBuilder
-    private func artboardView(_ artboard: Artboard) -> some View {
+    private func artboardView(_ artboard: Artboard, isLive: Bool) -> some View {
+        let isSelected = document.selectedArtboardID == artboard.id
+        let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
+        let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
         if artboard.isCanvas {
             // Loose shapes: no edges to highlight, move or resize.
-            ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom) { shapeMove = $0 }
+            ArtboardView(artboard: artboard, document: document, camera: camera) { shapeMove = $0 }
+        } else if !isLive {
+            FlatArtboardView(artboard: artboard, images: document.images)
+                .equatable()
+                .clipped()
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                .overlay { FrameHighlightBorder(highlight: highlight, zoom: viewport.zoom) }
+                .contentShape(Rectangle())
+                // Usually the pointer has made the frame live before a click, but a quick
+                // click can still land here: it selects the shape under it, or the frame.
+                .onTapGesture { location in clickFlat(artboard, at: location) }
+                .gesture(frameMoveGesture(for: artboard))
         } else {
-            let isSelected = document.selectedArtboardID == artboard.id
-            let isHovered = hoveredArtboardID == artboard.id || shapeMove?.target == artboard.id
-            let highlight: FrameHighlight = isSelected ? .selected : (isHovered ? .hovered : .none)
-            ArtboardView(artboard: artboard, document: document, zoom: viewport.zoom, highlight: highlight) {
+            ArtboardView(artboard: artboard, document: document, camera: camera, highlight: highlight) {
                 shapeMove = $0
             }
                 // Dragging an empty part of the frame moves the frame. Shapes have their own
@@ -785,8 +842,11 @@ enum MoveDestination: Equatable {
 struct ArtboardView: View {
     let artboard: Artboard
     let document: DesignDocument
-    /// The canvas magnification, so pointer movement can be turned into artboard points.
-    let zoom: CGFloat
+    /// Where the canvas is looking. Its magnification turns pointer movement into artboard points.
+    let camera: CanvasCamera
+    /// The canvas magnification. Read from the camera, so drags in progress always use the
+    /// current one, even in layer views that weren't redrawn as the zoom changed.
+    var zoom: CGFloat { camera.viewport.zoom }
     /// The blue border for a hovered label or a selected frame.
     var highlight: FrameHighlight = .none
     /// Told where a shape drag is going while it's under way, and nil when it ends.
@@ -827,22 +887,10 @@ struct ArtboardView: View {
             }
             // Hidden shapes aren't drawn. Locked ones are, but clicks and drags pass
             // through them to the frame underneath.
-            ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
-                shape(for: layer)
-                    // Text being typed is shown by the editor over it instead.
-                    .opacity(document.editingTextID == layer.id ? 0 : 1)
-                    .frame(width: layer.frame.width, height: layer.frame.height)
-                    // Thin lines get a few extra points around them to be easier to click.
-                    .contentShape(Rectangle().inset(by: layer.frame.height < 8 ? -4 : 0))
-                    // Mirrored inside its box, then turned around its middle. Clicks follow both.
-                    .scaleEffect(x: layer.flipX ? -1 : 1, y: layer.flipY ? -1 : 1)
-                    .rotationEffect(.degrees(layer.rotation))
-                    .offset(x: layer.frame.minX, y: layer.frame.minY)
-                    .onTapGesture { click(layer) }
-                    .gesture(moveGesture(for: layer), isEnabled: document.editingVectorID != layer.id)
-                    .contextMenu { layerMenu(for: layer) }
-                    .allowsHitTesting(!artboard.isLocked(layer.id))
-            }
+            // Its own view that only redraws when the layers change, not on every zoom step.
+            ArtboardLayers(owner: self, artboard: artboard, editingTextID: document.editingTextID,
+                           editingVectorID: document.editingVectorID, imageCount: document.images.count)
+                .equatable()
             // An outline around each selected shape, and around everything in each selected group.
             // A turned shape's outline turns with it; groups get the upright box around them.
             ForEach(selectionBounds.filter { $0.id != document.editingVectorID }, id: \.id) { item in
@@ -882,17 +930,7 @@ struct ArtboardView: View {
         .clipShape(Rectangle().inset(by: moveOrigins.isEmpty && !artboard.isCanvas ? 0 : -100_000))
         // Frames cast a shadow; the canvas board isn't a thing on the canvas to shadow.
         .shadow(color: .black.opacity(artboard.isCanvas ? 0 : 0.15), radius: artboard.isCanvas ? 0 : 4, y: 1)
-        .overlay {
-            if highlight != .none {
-                // Drawn just outside the frame's edge so it covers none of the content,
-                // and divided by zoom so it's the same on screen at any zoom.
-                let width = (highlight == .hovered ? 2 : 1) / zoom
-                Rectangle()
-                    .strokeBorder(Color.frameHighlight, lineWidth: width)
-                    .padding(-width)
-                    .allowsHitTesting(false)
-            }
-        }
+        .overlay { FrameHighlightBorder(highlight: highlight, zoom: zoom) }
         // Clicking an empty part of an artboard selects the artboard. The canvas board has
         // no empty part of its own: clicks there are on the canvas. (A content shape would
         // also limit where its loose shapes take clicks, so it gets none.)
@@ -1274,7 +1312,70 @@ struct ArtboardView: View {
     }
 
     private func shape(for layer: Layer) -> some View {
-        LayerArtwork(layer: layer, images: document.images, zoom: zoom)
+        LayerArtwork(layer: layer, images: document.images, camera: camera)
+    }
+
+    /// One layer as its own view, in its place, taking clicks, drags and right-clicks.
+    fileprivate func layerView(_ layer: Layer, isLocked: Bool, editingTextID: Layer.ID?, editingVectorID: Layer.ID?) -> some View {
+        shape(for: layer)
+            // Text being typed is shown by the editor over it instead.
+            .opacity(editingTextID == layer.id ? 0 : 1)
+            .frame(width: layer.frame.width, height: layer.frame.height)
+            // Thin lines get a few extra points around them to be easier to click.
+            .contentShape(Rectangle().inset(by: layer.frame.height < 8 ? -4 : 0))
+            // Mirrored inside its box, then turned around its middle. Clicks follow both.
+            .scaleEffect(x: layer.flipX ? -1 : 1, y: layer.flipY ? -1 : 1)
+            .rotationEffect(.degrees(layer.rotation))
+            .offset(x: layer.frame.minX, y: layer.frame.minY)
+            .onTapGesture { click(layer) }
+            .gesture(moveGesture(for: layer), isEnabled: editingVectorID != layer.id)
+            .contextMenu { layerMenu(for: layer) }
+            .allowsHitTesting(!isLocked)
+    }
+}
+
+/// An artboard's showing layers, each its own view. Compared by what it draws, so it's
+/// skipped when only the zoom or the selection changes: with thousands of layers,
+/// rebuilding them all on every zoom step is what made big files sluggish.
+private struct ArtboardLayers: View, Equatable {
+    let owner: ArtboardView
+    let artboard: Artboard
+    let editingTextID: Layer.ID?
+    let editingVectorID: Layer.ID?
+    /// A layer showing a new picture changes the layer too, so the count is enough.
+    let imageCount: Int
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.artboard == b.artboard && a.editingTextID == b.editingTextID
+            && a.editingVectorID == b.editingVectorID && a.imageCount == b.imageCount
+    }
+
+    var body: some View {
+        let locked = artboard.lockedLayerIDs
+        ZStack(alignment: .topLeading) {
+            ForEach(artboard.visibleLayers) { layer in
+                owner.layerView(layer, isLocked: locked.contains(layer.id),
+                                editingTextID: editingTextID, editingVectorID: editingVectorID)
+            }
+        }
+    }
+}
+
+/// The blue border round a hovered or selected frame. Drawn just outside the frame's
+/// edge so it covers none of the content, and divided by zoom so it's the same on
+/// screen at any zoom.
+struct FrameHighlightBorder: View {
+    let highlight: FrameHighlight
+    let zoom: CGFloat
+
+    var body: some View {
+        if highlight != .none {
+            let width = (highlight == .hovered ? 2 : 1) / zoom
+            Rectangle()
+                .strokeBorder(Color.frameHighlight, lineWidth: width)
+                .padding(-width)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -1286,6 +1387,9 @@ struct LayerArtwork: View {
     let images: [UUID: ImageAsset]
     /// How far it's magnified on screen, so images pick a sharp enough picture.
     var zoom: CGFloat = 1
+    /// The canvas's camera, when the layer is on the canvas: images then follow its zoom
+    /// themselves, so other layers needn't redraw as it changes.
+    var camera: CanvasCamera? = nil
 
     var body: some View {
         Group {
@@ -1297,8 +1401,14 @@ struct LayerArtwork: View {
             case .vector:
                 if let graphic = layer.vector { VectorLayerView(graphic: graphic, size: layer.frame.size) }
             case .image:
-                ImageLayerView(layer: layer, asset: layer.imageID.flatMap { images[$0] }, zoom: zoom)
-                    .clipShape(layer.cornerShape)
+                Group {
+                    if let camera {
+                        CameraImageLayerView(layer: layer, asset: layer.imageID.flatMap { images[$0] }, camera: camera)
+                    } else {
+                        ImageLayerView(layer: layer, asset: layer.imageID.flatMap { images[$0] }, zoom: zoom)
+                    }
+                }
+                .clipShape(layer.cornerShape)
             case .text:
                 if let style = layer.text { TextLayerView(style: style, color: layer.fill, size: layer.frame.size) }
             }
@@ -1333,6 +1443,17 @@ extension ResizeHandle {
         case (0, 1): .bottom
         default: .bottomTrailing
         }
+    }
+}
+
+/// An image layer that follows the canvas's zoom on its own.
+private struct CameraImageLayerView: View {
+    let layer: Layer
+    let asset: ImageAsset?
+    let camera: CanvasCamera
+
+    var body: some View {
+        ImageLayerView(layer: layer, asset: asset, zoom: camera.viewport.zoom)
     }
 }
 

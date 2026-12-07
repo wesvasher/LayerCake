@@ -2812,3 +2812,53 @@ struct FigmaImportTests {
         #expect(reread.pages.count == document.pages.count)
     }
 }
+
+struct CanvasSpeedTests {
+    /// The one-pass sets agree with asking about each shape, through nested groups.
+    @Test func hiddenAndLockedSetsMatchPerLayerChecks() {
+        let outer = LayerGroup(name: "Outer", isHidden: true)
+        let inner = LayerGroup(name: "Inner", parentID: outer.id, isLocked: true)
+        let free = LayerGroup(name: "Free")
+        var a = Layer(name: "A", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        a.groupID = inner.id
+        var b = Layer(name: "B", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        b.groupID = free.id
+        b.isLocked = true
+        var c = Layer(name: "C", kind: .ellipse, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        c.isHidden = true
+        let d = Layer(name: "D", kind: .ellipse, frame: CGRect(x: 0, y: 0, width: 10, height: 10), fill: .red)
+        let board = Artboard(name: "Board", size: CGSize(width: 100, height: 100), layers: [a, b, c, d], groups: [outer, inner, free])
+        #expect(board.hiddenLayerIDs == Set(board.layers.filter { board.isHidden($0.id) }.map(\.id)))
+        #expect(board.lockedLayerIDs == Set(board.layers.filter { board.isLocked($0.id) }.map(\.id)))
+        #expect(board.hiddenLayerIDs == [a.id, c.id])
+        #expect(board.lockedLayerIDs == [a.id, b.id])
+        #expect(board.visibleLayers.map(\.id) == [b.id, d.id])
+    }
+
+    /// Laying the same text out twice gives the same result, from the cache the second time.
+    @Test func cachedTextLayoutMatchesFreshOne() {
+        let style = TextStyle(string: "Hello there")
+        let fresh = TextLayout(style: style, width: 40)
+        let first = TextLayout.cached(style: style, width: 40)
+        let second = TextLayout.cached(style: style, width: 40)
+        #expect(first.size == fresh.size && second.size == fresh.size)
+        #expect(TextLayout.cached(style: style, width: nil).size != first.size)
+    }
+}
+
+struct FlatClickTests {
+    /// A click finds the topmost showing, unlocked shape, in its turned box.
+    @Test func layerAtPointFindsTopmostShape() {
+        let bottom = Layer(name: "Bottom", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 100), fill: .red)
+        let top = Layer(name: "Top", kind: .rectangle, frame: CGRect(x: 40, y: 40, width: 20, height: 20), fill: .red)
+        var hidden = Layer(name: "Hidden", kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 100, height: 100), fill: .red)
+        hidden.isHidden = true
+        var turned = Layer(name: "Turned", kind: .rectangle, frame: CGRect(x: 150, y: 0, width: 100, height: 10), fill: .red)
+        turned.rotation = 90
+        let board = Artboard(name: "Board", size: CGSize(width: 300, height: 300), layers: [bottom, top, hidden, turned])
+        #expect(board.layer(at: CGPoint(x: 50, y: 50))?.id == top.id)
+        #expect(board.layer(at: CGPoint(x: 10, y: 10))?.id == bottom.id)
+        #expect(board.layer(at: CGPoint(x: 200, y: 40))?.id == turned.id)
+        #expect(board.layer(at: CGPoint(x: 240, y: 5)) == nil)
+    }
+}

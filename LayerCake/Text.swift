@@ -186,7 +186,7 @@ struct TextStyle: Codable, Hashable {
     /// The size the text takes up, wrapped at `width` or, for nil, only at line breaks.
     /// Empty text, or a last line that's empty, is still a line tall.
     func measuredSize(width: CGFloat? = nil) -> CGSize {
-        TextLayout(style: self, width: width).size
+        TextLayout.cached(style: self, width: width).size
     }
 
     /// The font family's name in the inspector.
@@ -227,7 +227,7 @@ struct TextLayerView: View {
 
     var body: some View {
         // Auto width lays out at the text's own width, so alignment works between its lines.
-        TextLayout(style: style, width: style.sizing == .autoWidth ? nil : size.width).path
+        TextLayout.cached(style: style, width: style.sizing == .autoWidth ? nil : size.width).path
             .fill(color)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
@@ -235,9 +235,49 @@ struct TextLayerView: View {
 
 /// Text laid out with AppKit: how big it is and its letters' outlines, in points from its
 /// top-left corner. Measuring and drawing both come from here, so they always agree.
-struct TextLayout {
+struct TextLayout: Sendable {
     let size: CGSize
     let path: Path
+
+    /// The layout for `style` at `width`, made once and then remembered: laying text out
+    /// is slow, and the canvas asks again every time it redraws.
+    static func cached(style: TextStyle, width: CGFloat?) -> TextLayout {
+        let key = CacheKey(style: style, width: width)
+        if let hit = cache.object(forKey: key) { return hit.layout }
+        let layout = TextLayout(style: style, width: width)
+        cache.setObject(CacheEntry(layout), forKey: key)
+        return layout
+    }
+
+    nonisolated(unsafe) private static let cache: NSCache<CacheKey, CacheEntry> = {
+        let cache = NSCache<CacheKey, CacheEntry>()
+        cache.countLimit = 20_000
+        return cache
+    }()
+
+    private final class CacheKey: NSObject {
+        let style: TextStyle
+        let width: CGFloat?
+        init(style: TextStyle, width: CGFloat?) {
+            self.style = style
+            self.width = width
+        }
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(style)
+            hasher.combine(width)
+            return hasher.finalize()
+        }
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? CacheKey else { return false }
+            return style == other.style && width == other.width
+        }
+    }
+
+    private final class CacheEntry {
+        let layout: TextLayout
+        init(_ layout: TextLayout) { self.layout = layout }
+    }
 
     /// Lays out `style`'s text wrapped at `width`, or for nil only at line breaks.
     init(style: TextStyle, width: CGFloat?) {

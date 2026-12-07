@@ -250,7 +250,7 @@ struct CanvasNavigator: View {
         let origin = map.point(for: world.origin)
         return ZStack(alignment: .topLeading) {
             ForEach(page.artboards) { board in
-                ArtboardPreview(artboard: board, images: images, zoom: map.scale)
+                ArtboardPreview(artboard: board, images: images)
                     .offset(x: board.origin.x - world.minX, y: board.origin.y - world.minY)
             }
         }
@@ -280,23 +280,13 @@ struct CanvasNavigator: View {
 struct ArtboardPreview: View {
     let artboard: Artboard
     let images: [UUID: ImageAsset]
-    var zoom: CGFloat = 1
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            if !artboard.isCanvas {
-                Rectangle().fill(artboard.background)
-            }
-            ForEach(artboard.layers.filter { !artboard.isHidden($0.id) }) { layer in
-                LayerArtwork(layer: layer, images: images, zoom: zoom)
-                    .frame(width: layer.frame.width, height: layer.frame.height)
-                    .scaleEffect(x: layer.flipX ? -1 : 1, y: layer.flipY ? -1 : 1)
-                    .rotationEffect(.degrees(layer.rotation))
-                    .offset(x: layer.frame.minX, y: layer.frame.minY)
-            }
-        }
-        .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
-        .clipShape(Rectangle().inset(by: artboard.isCanvas ? -100_000 : 0))
+        // One picture per artboard, redrawn only when the artboard changes, so moving
+        // around the canvas doesn't redraw every layer on the page.
+        FlatArtboardView(artboard: artboard, images: images)
+            .equatable()
+            .frame(width: artboard.size.width, height: artboard.size.height, alignment: .topLeading)
     }
 }
 

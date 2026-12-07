@@ -95,7 +95,7 @@ enum Snapping {
     /// The lines a layer can snap to: the artboard's edges and center lines,
     /// and the edges and center lines of every other layer.
     private static func targets(moving: Set<Layer.ID>, in artboard: Artboard) -> (x: [CGFloat], y: [CGFloat]) {
-        let others = artboard.layers.filter { !moving.contains($0.id) && !artboard.isHidden($0.id) }
+        let others = artboard.visibleLayers.filter { !moving.contains($0.id) }
         // The canvas has no edges to snap to, only the other loose shapes.
         let x: [CGFloat] = (artboard.isCanvas ? [] : [0, artboard.size.width / 2, artboard.size.width])
             + others.flatMap { (layer: Layer) -> [CGFloat] in [layer.visualBounds.minX, layer.visualBounds.midX, layer.visualBounds.maxX] }
@@ -124,7 +124,7 @@ enum Snapping {
     /// directly beside it, or else the artboard's edge. Sides with no gap
     /// (touching, overlapping or outside the artboard) are left out.
     static func distances(from frame: CGRect, moving: Set<Layer.ID>, in artboard: Artboard) -> [DistanceMeasurement] {
-        let others = artboard.layers.filter { !moving.contains($0.id) && !artboard.isHidden($0.id) }.map(\.visualBounds)
+        let others = artboard.visibleLayers.filter { !moving.contains($0.id) }.map(\.visualBounds)
         let besideVertically = others.filter { $0.minY < frame.maxY && $0.maxY > frame.minY }
         let besideHorizontally = others.filter { $0.minX < frame.maxX && $0.maxX > frame.minX }
 

@@ -23,8 +23,8 @@ struct PageStatistics: Equatable {
         for board in page.artboards {
             layers += board.layers.count
             groups += board.groups.count
-            hidden += board.layers.count { board.isHidden($0.id) }
-            locked += board.layers.count { board.isLocked($0.id) }
+            hidden += board.hiddenLayerIDs.count
+            locked += board.lockedLayerIDs.count
             for layer in board.layers { kinds[layer.kind, default: 0] += 1 }
             if board.isCanvas {
                 looseLayers += board.layers.count
