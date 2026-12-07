@@ -131,14 +131,14 @@ struct LayersPanel: View {
         .help("Show another artboard's layers")
     }
 
-    /// The symbol for a frame, like Figma's.
-    static let frameSymbol = "number"
+    /// The symbol for a frame: a screen outline.
+    static let frameSymbol = "macwindow"
     /// The symbol for a canvas and its loose shapes: an easel, one of the app's own symbols.
     static let canvasSymbol = "easel"
     /// The easel as an image the sidebar's list shows; looked up by name there, it shows nothing.
     static var canvasIcon: Image {
         let image = NSImage(named: canvasSymbol)?
-            .withSymbolConfiguration(.init(textStyle: .body, scale: .large))
+            .withSymbolConfiguration(.init(pointSize: 17, weight: .regular, scale: .large))
         return Image(nsImage: image ?? NSImage())
     }
 

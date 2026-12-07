@@ -95,7 +95,7 @@ struct AddMenu: View {
 
     var body: some View {
         Menu {
-            Button("Artboard", systemImage: "number", action: drawArtboard)
+            Button("Artboard", systemImage: LayersPanel.frameSymbol, action: drawArtboard)
             Divider()
             ForEach(Layer.Kind.shapes, id: \.self) { kind in
                 // Into the frame the Layers panel shows, or loose in the middle of the view.

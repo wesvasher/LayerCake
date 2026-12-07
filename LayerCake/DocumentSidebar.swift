@@ -57,6 +57,10 @@ struct SidebarHeader: View {
 /// Every page in the document. Click one to show it on the canvas; + adds a page, ready
 /// to name. Double-click a page, or use its context menu, to rename it.
 private struct PagesSection: View {
+    /// The sidebar's icon color: a fixed color, so the sidebar doesn't tint the icons
+    /// the accent blue. White on the dark sidebar (black on a light one).
+    static let iconColor = Color(nsColor: .labelColor)
+
     let document: DesignDocument
     @Environment(\.undoManager) private var undoManager
 
@@ -72,10 +76,20 @@ private struct PagesSection: View {
                 ForEach(document.pagesForSidebar) { page in
                     if page.holdsComponents {
                         // Always there and always first: every component, ready to edit.
-                        Label(page.name, systemImage: Layer.Kind.componentSymbol)
-                            .badge(page.frames.count)
+                        Label {
+                            Text(page.name)
+                        } icon: {
+                            Image(systemName: Layer.Kind.componentSymbol)
+                                .imageScale(.medium)
+                                .foregroundStyle(Self.iconColor)
+                        }
+                        .badge(page.frames.count)
                             .help("Your components. Select layers and choose Edit → Create Component (⌥⌘K) to add one.")
                             .tag(page.id)
+                        // A faint line setting it apart from the canvases below.
+                        Divider()
+                            .opacity(0.6)
+                            .selectionDisabled()
                     } else {
                         row(for: page)
                             .tag(page.id)
@@ -101,7 +115,7 @@ private struct PagesSection: View {
                 document.endRenaming(page.id)
             }
         } icon: {
-            LayersPanel.canvasIcon.foregroundStyle(.tint)
+            LayersPanel.canvasIcon.foregroundStyle(Self.iconColor)
         }
         .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = page.id })
     }
@@ -128,6 +142,7 @@ private struct FramesSection: View {
                         }
                     } icon: {
                         Image(systemName: LayersPanel.frameSymbol)
+                            .foregroundStyle(PagesSection.iconColor)
                     }
                     .simultaneousGesture(TapGesture(count: 2).onEnded { document.renamingID = artboard.id })
                     .tag(artboard.id)
